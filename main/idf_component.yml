@@ -6,7 +6,7 @@ dependencies:
   a2dp_sink_common_utils:
     path: ${IDF_PATH}/examples/bluetooth/bluedroid/classic_bt/common/a2dp_utils/a2dp_sink_common_utils
   a2dp_sink_int_codec_utils:
-    path: ${IDF_PATH}/examples/bluetooth/bluedroid/classic_bt/common/a2dp_utils/a2dp_sink_int_codec_utils
+    path: ../components/a2dp_utils/a2dp_sink_int_codec_utils
   a2dp_sink_ext_codec_utils:
     path: ${IDF_PATH}/examples/bluetooth/bluedroid/classic_bt/common/a2dp_utils/a2dp_sink_ext_codec_utils
   espressif/esp_audio_codec: ^2.4.0
