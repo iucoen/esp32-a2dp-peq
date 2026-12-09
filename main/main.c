@@ -436,7 +436,10 @@ static void bt_app_a2d_hdl(uint16_t event, void *param)
         if (a2d->audio_stat.state == ESP_A2D_AUDIO_STATE_STARTED) {
             bt_a2d_sink_ext_codec_postproc_start();
         } else if (a2d->audio_stat.state == ESP_A2D_AUDIO_STATE_SUSPEND) {
-            bt_a2d_sink_ext_codec_postproc_flush();
+            /* A2DP suspend is not a disconnect. The peer may resume without
+             * sending another AUDIO_CFG event. Keep the decoder and its task
+             * alive; the raw queue drains and the task blocks naturally. */
+            ESP_LOGI(BT_AV_TAG, "A2DP suspended: keeping decoder open for resume");
         }
         bt_a2d_evt_int_codec_hdl(event, param);
         break;
