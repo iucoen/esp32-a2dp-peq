@@ -18,6 +18,23 @@
 
 #if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S)
 
+/* 16-bit decoder input by default; 24-bit S/PDIF payload in all modes. */
+#ifndef SPDIF_PCM_INPUT_BITS
+#define SPDIF_PCM_INPUT_BITS 16
+#endif
+#if SPDIF_PCM_INPUT_BITS != 16 && SPDIF_PCM_INPUT_BITS != 24 && SPDIF_PCM_INPUT_BITS != 32
+#error Unsupported SPDIF_PCM_INPUT_BITS
+#endif
+#define PCM_BYTES (SPDIF_PCM_INPUT_BITS / 8)
+#define SPDIF_CHUNK_FRAMES 64
+/* ESP-IDF task stack sizes are in bytes. Keep the tested allocation by default. */
+#ifndef SPDIF_WRITER_STACK_BYTES
+#define SPDIF_WRITER_STACK_BYTES (8 * 1024)
+#endif
+#ifndef SPDIF_OUTPUT_PIN
+#define SPDIF_OUTPUT_PIN CONFIG_EXAMPLE_I2S_DATA_PIN
+#endif
+
 /* log tag */
 #define AUDIO_SNK_SRV_I2S_TAG    "SNK_SRV_I2S"
 
@@ -27,6 +44,8 @@ typedef struct {
     TaskHandle_t write_task_handle;   /* handle of writing task */
     RingbufHandle_t ringbuf;          /* handle of ringbuffer */
     SemaphoreHandle_t write_semaphore;/* handle of write semaphore */
+    uint32_t sample_rate;
+    unsigned channels;
     uint16_t ringbuffer_mode;         /* ringbuffer mode */
 } audio_sink_srv_i2s_cb_t;
 
@@ -43,6 +62,167 @@ static void audio_sink_srv_i2s_task_handler(void *arg);
 
 /* audio sink service for i2s control block */
 static audio_sink_srv_i2s_cb_t s_i2s_cb;
+/* Owned by the original writer task; reset when a new service is opened. */
+static uint32_t s_encoder_rate;
+static unsigned s_encoder_channels;
+static unsigned s_block_frame;
+static uint8_t s_pcm_tail[2 * PCM_BYTES];
+static size_t s_pcm_tail_len;
+
+/* BMC table adapted from the supplied public-domain/CC0 spdif.c. */
+static const uint16_t bmc_table[256] = {
+            0x3333, 0xb333, 0xd333, 0x5333, 0xcb33, 0x4b33, 0x2b33, 0xab33,
+            0xcd33, 0x4d33, 0x2d33, 0xad33, 0x3533, 0xb533, 0xd533, 0x5533,
+            0xccb3, 0x4cb3, 0x2cb3, 0xacb3, 0x34b3, 0xb4b3, 0xd4b3, 0x54b3,
+            0x32b3, 0xb2b3, 0xd2b3, 0x52b3, 0xcab3, 0x4ab3, 0x2ab3, 0xaab3,
+            0xccd3, 0x4cd3, 0x2cd3, 0xacd3, 0x34d3, 0xb4d3, 0xd4d3, 0x54d3,
+            0x32d3, 0xb2d3, 0xd2d3, 0x52d3, 0xcad3, 0x4ad3, 0x2ad3, 0xaad3,
+            0x3353, 0xb353, 0xd353, 0x5353, 0xcb53, 0x4b53, 0x2b53, 0xab53,
+            0xcd53, 0x4d53, 0x2d53, 0xad53, 0x3553, 0xb553, 0xd553, 0x5553,
+            0xcccb, 0x4ccb, 0x2ccb, 0xaccb, 0x34cb, 0xb4cb, 0xd4cb, 0x54cb,
+            0x32cb, 0xb2cb, 0xd2cb, 0x52cb, 0xcacb, 0x4acb, 0x2acb, 0xaacb,
+            0x334b, 0xb34b, 0xd34b, 0x534b, 0xcb4b, 0x4b4b, 0x2b4b, 0xab4b,
+            0xcd4b, 0x4d4b, 0x2d4b, 0xad4b, 0x354b, 0xb54b, 0xd54b, 0x554b,
+            0x332b, 0xb32b, 0xd32b, 0x532b, 0xcb2b, 0x4b2b, 0x2b2b, 0xab2b,
+            0xcd2b, 0x4d2b, 0x2d2b, 0xad2b, 0x352b, 0xb52b, 0xd52b, 0x552b,
+            0xccab, 0x4cab, 0x2cab, 0xacab, 0x34ab, 0xb4ab, 0xd4ab, 0x54ab,
+            0x32ab, 0xb2ab, 0xd2ab, 0x52ab, 0xcaab, 0x4aab, 0x2aab, 0xaaab,
+            0xcccd, 0x4ccd, 0x2ccd, 0xaccd, 0x34cd, 0xb4cd, 0xd4cd, 0x54cd,
+            0x32cd, 0xb2cd, 0xd2cd, 0x52cd, 0xcacd, 0x4acd, 0x2acd, 0xaacd,
+            0x334d, 0xb34d, 0xd34d, 0x534d, 0xcb4d, 0x4b4d, 0x2b4d, 0xab4d,
+            0xcd4d, 0x4d4d, 0x2d4d, 0xad4d, 0x354d, 0xb54d, 0xd54d, 0x554d,
+            0x332d, 0xb32d, 0xd32d, 0x532d, 0xcb2d, 0x4b2d, 0x2b2d, 0xab2d,
+            0xcd2d, 0x4d2d, 0x2d2d, 0xad2d, 0x352d, 0xb52d, 0xd52d, 0x552d,
+            0xccad, 0x4cad, 0x2cad, 0xacad, 0x34ad, 0xb4ad, 0xd4ad, 0x54ad,
+            0x32ad, 0xb2ad, 0xd2ad, 0x52ad, 0xcaad, 0x4aad, 0x2aad, 0xaaad,
+            0x3335, 0xb335, 0xd335, 0x5335, 0xcb35, 0x4b35, 0x2b35, 0xab35,
+            0xcd35, 0x4d35, 0x2d35, 0xad35, 0x3535, 0xb535, 0xd535, 0x5535,
+            0xccb5, 0x4cb5, 0x2cb5, 0xacb5, 0x34b5, 0xb4b5, 0xd4b5, 0x54b5,
+            0x32b5, 0xb2b5, 0xd2b5, 0x52b5, 0xcab5, 0x4ab5, 0x2ab5, 0xaab5,
+            0xccd5, 0x4cd5, 0x2cd5, 0xacd5, 0x34d5, 0xb4d5, 0xd4d5, 0x54d5,
+            0x32d5, 0xb2d5, 0xd2d5, 0x52d5, 0xcad5, 0x4ad5, 0x2ad5, 0xaad5,
+            0x3355, 0xb355, 0xd355, 0x5355, 0xcb55, 0x4b55, 0x2b55, 0xab55,
+            0xcd55, 0x4d55, 0x2d55, 0xad55, 0x3555, 0xb555, 0xd555, 0x5555,
+        };
+
+static inline uint16_t bmc_byte(uint8_t value, bool previous)
+{
+    uint16_t code = bmc_table[value];
+    return ((bool)(code >> 15) == previous) ? (uint16_t)(code ^ 0xffffu) : code;
+}
+
+static unsigned spdif_rate_code(uint32_t rate)
+{
+    switch (rate) {
+    case 22050: return 4;
+    case 24000: return 6;
+    case 32000: return 3;
+    case 44100: return 0;
+    case 48000: return 2;
+    case 88200: return 8;
+    case 96000: return 10;
+    case 176400: return 12;
+    case 192000: return 14;
+    default: return 1; /* sample frequency not indicated */
+    }
+}
+
+static inline void spdif_subframe(uint32_t *dst, uint32_t pcm, unsigned frame, bool right)
+{
+    pcm &= 0xffffffu;
+    unsigned c = frame == 2;
+    if (frame >= 24 && frame < 28)
+        c = (spdif_rate_code(s_encoder_rate) >> (frame - 24)) & 1u;
+    if (frame >= 32 && frame < 36)
+        c = (0x0bu >> (frame - 32)) & 1u; /* consumer 24-bit PCM */
+    unsigned p = __builtin_parity(pcm) ^ c;
+    uint32_t preamble = right ? 0x1bu : (frame == 0 ? 0x17u : 0x1du);
+    uint16_t lo = bmc_byte((uint8_t)pcm, true);
+    uint16_t mid = bmc_byte((uint8_t)(pcm >> 8), lo & 1u);
+    uint16_t hi = bmc_byte((uint8_t)(pcm >> 16), mid & 1u);
+    uint16_t flags = bmc_byte((uint8_t)((c << 2) | (p << 3)), hi & 1u);
+    dst[0] = (preamble << 24) | ((uint32_t)lo << 8) | (mid >> 8);
+    dst[1] = ((uint32_t)mid << 24) | ((uint32_t)hi << 8) | (flags >> 8);
+}
+
+static inline void spdif_frame(uint32_t *dst, uint32_t left, uint32_t right)
+{
+    spdif_subframe(dst, left, s_block_frame, false);
+    spdif_subframe(dst + 2, right, s_block_frame, true);
+    if (++s_block_frame == 192) s_block_frame = 0;
+}
+
+static inline uint32_t pcm24(const uint8_t *p)
+{
+#if SPDIF_PCM_INPUT_BITS == 16
+    return ((uint32_t)p[0] << 8) | ((uint32_t)p[1] << 16);
+#elif SPDIF_PCM_INPUT_BITS == 24
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
+#else
+    return (uint32_t)p[1] | ((uint32_t)p[2] << 8) | ((uint32_t)p[3] << 16);
+#endif
+}
+
+/* A short write is retried without advancing the encoder again. */
+static bool spdif_send(const uint32_t *buf, size_t size)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    while (size) {
+        size_t written = 0;
+        esp_err_t err = i2s_channel_write(s_i2s_cb.tx_chan, p, size, &written, 100);
+        if (written > size) return false;
+        p += written;
+        size -= written;
+        if ((err != ESP_OK && err != ESP_ERR_TIMEOUT) || !written) {
+            ESP_LOGW(AUDIO_SNK_SRV_I2S_TAG, "S/PDIF write failed: %s", esp_err_to_name(err));
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Retain split PCM frames across byte-ringbuffer items. Mono is duplicated. */
+static bool spdif_write_pcm_impl(const uint8_t *data, size_t size)
+{
+    static uint32_t out[SPDIF_CHUNK_FRAMES * 4]; /* sole writer owns this buffer; keep off task stack */
+    if (s_encoder_rate != s_i2s_cb.sample_rate || s_encoder_channels != s_i2s_cb.channels) {
+        s_encoder_rate = s_i2s_cb.sample_rate;
+        s_encoder_channels = s_i2s_cb.channels;
+        s_block_frame = 0;
+        s_pcm_tail_len = 0;
+    }
+    size_t n = 0;
+    const size_t frame_bytes = s_encoder_channels * PCM_BYTES;
+    while (size) {
+        size_t take = frame_bytes - s_pcm_tail_len;
+        if (take > size) take = size;
+        memcpy(s_pcm_tail + s_pcm_tail_len, data, take);
+        s_pcm_tail_len += take;
+        data += take;
+        size -= take;
+        if (s_pcm_tail_len != frame_bytes) continue;
+        uint32_t l = pcm24(s_pcm_tail);
+        uint32_t r = s_encoder_channels == 2 ? pcm24(s_pcm_tail + PCM_BYTES) : l;
+        s_pcm_tail_len = 0;
+        spdif_frame(out + 4 * n++, l, r);
+        if (n == SPDIF_CHUNK_FRAMES) {
+            if (!spdif_send(out, sizeof(out))) return false;
+            n = 0;
+        }
+    }
+    return !n || spdif_send(out, n * 4 * sizeof(uint32_t));
+}
+
+
+static void spdif_write_pcm(const uint8_t *data, size_t size)
+{
+    if (!spdif_write_pcm_impl(data, size)) {
+        s_block_frame = 0;
+        s_pcm_tail_len = 0;
+    }
+}
+
+
 
 /*******************************
  * STATIC FUNCTION DEFINITIONS
@@ -58,7 +238,6 @@ static void audio_sink_srv_i2s_task_handler(void *arg)
      * Transmit `dma_frame_num * dma_desc_num` bytes to DMA is trade-off.
      */
     const size_t item_size_upto = 240 * 6;
-    size_t bytes_written = 0;
 
     for (;;) {
         if (pdTRUE == xSemaphoreTake(s_i2s_cb.write_semaphore, portMAX_DELAY)) {
@@ -67,13 +246,13 @@ static void audio_sink_srv_i2s_task_handler(void *arg)
                 /* receive data from ringbuffer and write it to I2S DMA transmit buffer */
                 data = (uint8_t *)xRingbufferReceiveUpTo(s_i2s_cb.ringbuf, &item_size, (TickType_t)pdMS_TO_TICKS(20), item_size_upto);
                 if (item_size == 0) {
-                    ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer underflowed! mode changed: RINGBUFFER_MODE_PREFETCHING");
+                    ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer underflowed! mode changed: RINGBUFFER_MODE_PREFETCHING");
                     s_i2s_cb.ringbuffer_mode = RINGBUFFER_MODE_PREFETCHING;
                     break;
                 }
 
                 if (s_i2s_cb.chan_st == CHANNEL_STATUS_ENABLED) {
-                    i2s_channel_write(s_i2s_cb.tx_chan, data, item_size, &bytes_written, portMAX_DELAY);
+                    spdif_write_pcm(data, item_size);
                 }
                 vRingbufferReturnItem(s_i2s_cb.ringbuf, (void *)data);
             }
@@ -93,14 +272,23 @@ void audio_sink_srv_open(void)
     }
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
+    /* Each PCM stereo frame occupies two 32-bit stereo I2S frames.
+     * Preserve the original DMA duration where the 4092-byte limit allows. */
+    chan_cfg.dma_frame_num = chan_cfg.dma_frame_num <= 255 ?
+                             chan_cfg.dma_frame_num * 2 : 510;
+    s_i2s_cb.sample_rate = 44100;
+    s_i2s_cb.channels = 2;
+    s_encoder_rate = 0;
+    s_pcm_tail_len = 0;
+    s_block_frame = 0;
     i2s_std_config_t std_cfg = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(44100),
-        .slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(44100 * 2),
+        .slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
             .mclk = I2S_GPIO_UNUSED,
-            .bclk = CONFIG_EXAMPLE_I2S_BCK_PIN,
-            .ws = CONFIG_EXAMPLE_I2S_LRCK_PIN,
-            .dout = CONFIG_EXAMPLE_I2S_DATA_PIN,
+            .bclk = I2S_GPIO_UNUSED,
+            .ws = I2S_GPIO_UNUSED,
+            .dout = SPDIF_OUTPUT_PIN,
             .din = I2S_GPIO_UNUSED,
             .invert_flags = {
                 .mclk_inv = false,
@@ -146,7 +334,7 @@ void audio_sink_srv_start(void)
     }
     ESP_ERROR_CHECK(i2s_channel_enable(s_i2s_cb.tx_chan));
 
-    ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer data empty! mode changed: RINGBUFFER_MODE_PREFETCHING");
+    ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer data empty! mode changed: RINGBUFFER_MODE_PREFETCHING");
     s_i2s_cb.ringbuffer_mode = RINGBUFFER_MODE_PREFETCHING;
     if ((s_i2s_cb.write_semaphore == NULL) && (s_i2s_cb.write_semaphore = xSemaphoreCreateBinary()) == NULL) {
         ESP_LOGE(AUDIO_SNK_SRV_I2S_TAG, "%s, Semaphore create failed", __func__);
@@ -158,13 +346,14 @@ void audio_sink_srv_start(void)
         goto err_rb;
     }
     if (s_i2s_cb.write_task_handle == NULL) {
-        if (xTaskCreate(audio_sink_srv_i2s_task_handler, "BtI2STask", 4 * 1024, NULL,
+        if (xTaskCreate(audio_sink_srv_i2s_task_handler, "BtI2STask", SPDIF_WRITER_STACK_BYTES, NULL,
                         configMAX_PRIORITIES - 3, &s_i2s_cb.write_task_handle) != pdPASS) {
             ESP_LOGE(AUDIO_SNK_SRV_I2S_TAG, "%s, Task create failed", __func__);
             goto err_task;
         }
     }
     s_i2s_cb.chan_st = CHANNEL_STATUS_ENABLED;
+    ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "S/PDIF service started");
     return;
 
 err_task:
@@ -182,12 +371,13 @@ void audio_sink_srv_stop(void)
     if (s_i2s_cb.chan_st == CHANNEL_STATUS_ENABLED) {
         ESP_ERROR_CHECK(i2s_channel_disable(s_i2s_cb.tx_chan));
         s_i2s_cb.chan_st = CHANNEL_STATUS_OPENED;
+        ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "S/PDIF service stopped");
     }
 }
 
 void audio_sink_srv_codec_info_update(esp_a2d_mcc_t *mcc)
 {
-    ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG, "A2DP audio stream configuration, codec type: %d", mcc->type);
+    ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "A2DP audio stream configuration, codec type: %d", mcc->type);
     audio_sink_srv_stop();
 
     if (mcc->type == ESP_A2D_MCT_SBC) {
@@ -204,19 +394,12 @@ void audio_sink_srv_codec_info_update(esp_a2d_mcc_t *mcc)
         if (mcc->cie.sbc_info.ch_mode & ESP_A2D_SBC_CIE_CH_MODE_MONO) {
             ch_count = 1;
         }
-        i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate);
-        i2s_std_slot_config_t slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, ch_count);
+        i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate * 2u);
         ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_i2s_cb.tx_chan, &clk_cfg));
-        ESP_ERROR_CHECK(i2s_channel_reconfig_std_slot(s_i2s_cb.tx_chan, &slot_cfg));
-        ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG, "Configure audio player: 0x%x-0x%x-0x%x-0x%x-0x%x-%d-%d",
-                 mcc->cie.sbc_info.samp_freq,
-                 mcc->cie.sbc_info.ch_mode,
-                 mcc->cie.sbc_info.block_len,
-                 mcc->cie.sbc_info.num_subbands,
-                 mcc->cie.sbc_info.alloc_mthd,
-                 mcc->cie.sbc_info.min_bitpool,
-                 mcc->cie.sbc_info.max_bitpool);
-        ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG, "Audio player configured, sample rate: %d", sample_rate);
+        /* The output remains 32-bit stereo even for mono decoder input. */
+        s_i2s_cb.sample_rate = sample_rate;
+        s_i2s_cb.channels = ch_count;
+        ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "Audio player configured, sample rate: %d", sample_rate);
     } else if (mcc->type == ESP_A2D_MCT_M24) {
         int sample_rate = 16000;
         int ch_count = 2;
@@ -249,21 +432,12 @@ void audio_sink_srv_codec_info_update(esp_a2d_mcc_t *mcc)
         if (mcc->cie.m24_info.ch & ESP_A2D_M24_CIE_CH_1) {
             ch_count = 1;
         }
-        i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate);
-        i2s_std_slot_config_t slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, ch_count);
+        i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate * 2u);
         ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_i2s_cb.tx_chan, &clk_cfg));
-        ESP_ERROR_CHECK(i2s_channel_reconfig_std_slot(s_i2s_cb.tx_chan, &slot_cfg));
-        ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG, "Configure audio player: 0x%x-0x%x-0x%x-0x%x-0x%x-0x%x-0x%x-0x%x-0x%x",
-                 mcc->cie.m24_info.drc,
-                 mcc->cie.m24_info.obj_type,
-                 mcc->cie.m24_info.samp_freq1,
-                 mcc->cie.m24_info.samp_freq2,
-                 mcc->cie.m24_info.ch,
-                 mcc->cie.m24_info.vbr,
-                 mcc->cie.m24_info.br1,
-                 mcc->cie.m24_info.br2,
-                 mcc->cie.m24_info.br3);
-        ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG, "Audio player configured, sample rate: %d", sample_rate);
+        /* The output remains 32-bit stereo even for mono decoder input. */
+        s_i2s_cb.sample_rate = sample_rate;
+        s_i2s_cb.channels = ch_count;
+        ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "Audio player configured, sample rate: %d", sample_rate);
     }
 }
 
@@ -277,10 +451,9 @@ size_t audio_sink_srv_data_output(const uint8_t *data, size_t size)
     }
 
     if (s_i2s_cb.ringbuffer_mode == RINGBUFFER_MODE_DROPPING) {
-        ESP_LOGW(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer is full, drop this packet!");
         vRingbufferGetInfo(s_i2s_cb.ringbuf, NULL, NULL, NULL, NULL, &item_size);
         if (item_size <= RINGBUF_PREFETCH_WATER_LEVEL) {
-            ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer data decreased! mode changed: RINGBUFFER_MODE_PROCESSING");
+            ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer data decreased! mode changed: RINGBUFFER_MODE_PROCESSING");
             s_i2s_cb.ringbuffer_mode = RINGBUFFER_MODE_PROCESSING;
         }
         return 0;
@@ -289,14 +462,14 @@ size_t audio_sink_srv_data_output(const uint8_t *data, size_t size)
     done = xRingbufferSend(s_i2s_cb.ringbuf, (void *)data, size, (TickType_t)0);
 
     if (!done) {
-        ESP_LOGW(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer overflowed, ready to decrease data! mode changed: RINGBUFFER_MODE_DROPPING");
+        ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer overflowed, ready to decrease data! mode changed: RINGBUFFER_MODE_DROPPING");
         s_i2s_cb.ringbuffer_mode = RINGBUFFER_MODE_DROPPING;
     }
 
     if (s_i2s_cb.ringbuffer_mode == RINGBUFFER_MODE_PREFETCHING) {
         vRingbufferGetInfo(s_i2s_cb.ringbuf, NULL, NULL, NULL, NULL, &item_size);
         if (item_size >= RINGBUF_PREFETCH_WATER_LEVEL) {
-            ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer data increased! mode changed: RINGBUFFER_MODE_PROCESSING");
+            ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer data increased! mode changed: RINGBUFFER_MODE_PROCESSING");
             s_i2s_cb.ringbuffer_mode = RINGBUFFER_MODE_PROCESSING;
             if (pdFALSE == xSemaphoreGive(s_i2s_cb.write_semaphore)) {
                 ESP_LOGE(AUDIO_SNK_SRV_I2S_TAG, "semaphore give failed");
