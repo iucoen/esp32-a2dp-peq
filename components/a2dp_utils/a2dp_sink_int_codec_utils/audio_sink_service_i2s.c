@@ -378,6 +378,7 @@ void audio_sink_srv_stop(void)
 void audio_sink_srv_codec_info_update(esp_a2d_mcc_t *mcc)
 {
     ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "A2DP audio stream configuration, codec type: %d", mcc->type);
+    const bool was_enabled = s_i2s_cb.chan_st == CHANNEL_STATUS_ENABLED;
     audio_sink_srv_stop();
 
     if (mcc->type == ESP_A2D_MCT_SBC) {
@@ -438,6 +439,11 @@ void audio_sink_srv_codec_info_update(esp_a2d_mcc_t *mcc)
         s_i2s_cb.sample_rate = sample_rate;
         s_i2s_cb.channels = ch_count;
         ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "Audio player configured, sample rate: %d", sample_rate);
+    }
+
+    /* Configuration can also arrive while the connection is already active. */
+    if (was_enabled) {
+        audio_sink_srv_start();
     }
 }
 
