@@ -18,14 +18,8 @@
 
 #if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S)
 
-/* 16-bit decoder input by default; 24-bit S/PDIF payload in all modes. */
-#ifndef SPDIF_PCM_INPUT_BITS
-#define SPDIF_PCM_INPUT_BITS 16
-#endif
-#if SPDIF_PCM_INPUT_BITS != 16 && SPDIF_PCM_INPUT_BITS != 24 && SPDIF_PCM_INPUT_BITS != 32
-#error Unsupported SPDIF_PCM_INPUT_BITS
-#endif
-#define PCM_BYTES (SPDIF_PCM_INPUT_BITS / 8)
+/* Decoder PCM is 16-bit; S/PDIF always carries a 24-bit payload. */
+#define PCM_BYTES 2
 #define SPDIF_CHUNK_FRAMES 64
 /* ESP-IDF task stack sizes are in bytes. Keep the tested allocation by default. */
 #ifndef SPDIF_WRITER_STACK_BYTES
@@ -154,13 +148,7 @@ static inline void spdif_frame(uint32_t *dst, uint32_t left, uint32_t right)
 
 static inline uint32_t pcm24(const uint8_t *p)
 {
-#if SPDIF_PCM_INPUT_BITS == 16
     return ((uint32_t)p[0] << 8) | ((uint32_t)p[1] << 16);
-#elif SPDIF_PCM_INPUT_BITS == 24
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
-#else
-    return (uint32_t)p[1] | ((uint32_t)p[2] << 8) | ((uint32_t)p[3] << 16);
-#endif
 }
 
 /* A short write is retried without advancing the encoder again. */
