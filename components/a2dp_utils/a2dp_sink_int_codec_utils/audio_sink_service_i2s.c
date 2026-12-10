@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include "esp_log.h"
 #include "esp_a2dp_api.h"
 #include "freertos/FreeRTOS.h"
@@ -56,6 +57,13 @@ static void audio_sink_srv_i2s_task_handler(void *arg);
 
 /* audio sink service for i2s control block */
 static audio_sink_srv_i2s_cb_t s_i2s_cb;
+static _Atomic uint16_t s_gain = 65535;
+
+void audio_sink_srv_set_gain(uint16_t gain)
+{
+    atomic_store_explicit(&s_gain, gain, memory_order_relaxed);
+}
+
 /* Owned by the original writer task; reset when a new service is opened. */
 static uint32_t s_encoder_rate;
 static unsigned s_encoder_channels;
@@ -121,9 +129,10 @@ static unsigned spdif_rate_code(uint32_t rate)
     }
 }
 
-static inline void spdif_subframe(uint32_t *dst, uint32_t pcm, unsigned frame, bool right)
+static inline void spdif_subframe(uint32_t *dst, int32_t sample, unsigned frame, bool right)
 {
-    pcm &= 0xffffffu;
+    /* Input is signed 32-bit PCM; discard the low 8 bits for the 24-bit S/PDIF payload. */
+    uint32_t pcm = (uint32_t)sample >> 8;
     unsigned c = frame == 2;
     if (frame >= 24 && frame < 28)
         c = (spdif_rate_code(s_encoder_rate) >> (frame - 24)) & 1u;
@@ -139,16 +148,20 @@ static inline void spdif_subframe(uint32_t *dst, uint32_t pcm, unsigned frame, b
     dst[1] = ((uint32_t)mid << 24) | ((uint32_t)hi << 8) | (flags >> 8);
 }
 
-static inline void spdif_frame(uint32_t *dst, uint32_t left, uint32_t right)
+static inline void spdif_frame(uint32_t *dst, int32_t left, int32_t right)
 {
     spdif_subframe(dst, left, s_block_frame, false);
     spdif_subframe(dst + 2, right, s_block_frame, true);
     if (++s_block_frame == 192) s_block_frame = 0;
 }
 
-static inline uint32_t pcm24(const uint8_t *p)
+/* Produce signed 32-bit PCM with headroom in precision for subsequent DSP. */
+static inline int32_t pcm_apply_gain(const uint8_t *p, uint16_t gain)
 {
-    return ((uint32_t)p[0] << 8) | ((uint32_t)p[1] << 16);
+    uint32_t raw = (uint32_t)p[0] | ((uint32_t)p[1] << 8);
+    int32_t sample = (int16_t)raw;
+    /* 16-bit signed PCM times unsigned 16-bit gain fits in int32_t. */
+    return sample * (int32_t)gain;
 }
 
 /* A short write is retried without advancing the encoder again. */
@@ -189,9 +202,11 @@ static bool spdif_write_pcm_impl(const uint8_t *data, size_t size)
         data += take;
         size -= take;
         if (s_pcm_tail_len != frame_bytes) continue;
-        uint32_t l = pcm24(s_pcm_tail);
-        uint32_t r = s_encoder_channels == 2 ? pcm24(s_pcm_tail + PCM_BYTES) : l;
+        uint16_t gain = atomic_load_explicit(&s_gain, memory_order_relaxed);
+        int32_t l = pcm_apply_gain(s_pcm_tail, gain);
+        int32_t r = s_encoder_channels == 2 ? pcm_apply_gain(s_pcm_tail + PCM_BYTES, gain) : l;
         s_pcm_tail_len = 0;
+        /* Future 32-bit DSP belongs here, before S/PDIF truncation. */
         spdif_frame(out + 4 * n++, l, r);
         if (n == SPDIF_CHUNK_FRAMES) {
             if (!spdif_send(out, sizeof(out))) return false;

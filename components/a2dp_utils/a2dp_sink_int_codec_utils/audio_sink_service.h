@@ -31,6 +31,9 @@ typedef enum {
  */
 void audio_sink_srv_open(void);
 
+/* Linear gain / 65536, 0 (mute) through 65535 (near unity). */
+void audio_sink_srv_set_gain(uint16_t gain);
+
 /**
  * @brief  close audio sink service
  */
