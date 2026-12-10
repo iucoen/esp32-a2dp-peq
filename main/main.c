@@ -196,14 +196,12 @@ static esp_audio_err_t bt_app_audio_decoder_apply_mcc(const esp_a2d_mcc_t *mcc)
         ESP_LOGI(BT_AV_TAG, "SBC decoder open: %" PRIu32 " Hz, %d ch",
                  (uint32_t)bt_app_mcc_get_sample_rate(mcc), sbc_cfg.ch_num);
     } else {
-        const esp_a2d_cie_m24_t *m24 = &mcc->cie.m24_info;
         esp_aac_dec_cfg_t aac_cfg = ESP_AAC_DEC_CONFIG_DEFAULT();
         aac_cfg.sample_rate = bt_app_mcc_get_sample_rate(mcc);
         aac_cfg.channel = bt_app_mcc_get_channel_count(mcc);
         aac_cfg.bits_per_sample = ESP_AUDIO_BIT16;
         aac_cfg.no_adts_header = true;
-        aac_cfg.aac_plus_enable = (m24->obj_type & (ESP_A2D_M24_CIE_OBJ_TYPE_4_HE_AAC |
-                                                    ESP_A2D_M24_CIE_OBJ_TYPE_4_HE_AAC_V2)) != 0;
+        aac_cfg.aac_plus_enable = false;
 
         esp_audio_dec_cfg_t dec_cfg = {
             .type = ESP_AUDIO_TYPE_AAC,
@@ -348,21 +346,9 @@ static void bt_app_register_a2dp_sink_seps(void)
     mcc_aac.type = ESP_A2D_MCT_M24;
     mcc_aac.cie.m24_info.drc = ESP_A2D_M24_CIE_DRC_NS;
     mcc_aac.cie.m24_info.obj_type = ESP_A2D_M24_CIE_OBJ_TYPE_2_AAC_LC |
-                                    ESP_A2D_M24_CIE_OBJ_TYPE_4_AAC_LC |
-                                    ESP_A2D_M24_CIE_OBJ_TYPE_4_HE_AAC |
-                                    ESP_A2D_M24_CIE_OBJ_TYPE_4_HE_AAC_V2;
-    mcc_aac.cie.m24_info.samp_freq1 = ESP_A2D_M24_CIE_SF1_8K |
-                                      ESP_A2D_M24_CIE_SF1_11K |
-                                      ESP_A2D_M24_CIE_SF1_12K |
-                                      ESP_A2D_M24_CIE_SF1_16K |
-                                      ESP_A2D_M24_CIE_SF1_22K |
-                                      ESP_A2D_M24_CIE_SF1_24K |
-                                      ESP_A2D_M24_CIE_SF1_32K |
-                                      ESP_A2D_M24_CIE_SF1_44K;
-    mcc_aac.cie.m24_info.samp_freq2 = ESP_A2D_M24_CIE_SF2_48K |
-                                      ESP_A2D_M24_CIE_SF2_64K |
-                                      ESP_A2D_M24_CIE_SF2_88K |
-                                      ESP_A2D_M24_CIE_SF2_96K;
+                                    ESP_A2D_M24_CIE_OBJ_TYPE_4_AAC_LC;
+    mcc_aac.cie.m24_info.samp_freq1 = ESP_A2D_M24_CIE_SF1_44K;
+    mcc_aac.cie.m24_info.samp_freq2 = ESP_A2D_M24_CIE_SF2_48K;
     mcc_aac.cie.m24_info.ch = ESP_A2D_M24_CIE_CH_1 |
                               ESP_A2D_M24_CIE_CH_2;
     mcc_aac.cie.m24_info.vbr = ESP_A2D_M24_CIE_VBR_SUPPORT;
