@@ -41,7 +41,6 @@ static bool s_a2dp_raw_started;
 static uint32_t s_a2dp_raw_pkt_cnt;
 static esp_audio_dec_handle_t s_dec_hdl;
 static bool s_dec_opened;
-
 /* device name */
 static const char local_device_name[] = CONFIG_EXAMPLE_LOCAL_DEVICE_NAME;
 
@@ -237,8 +236,10 @@ static void bt_app_a2d_raw_audio_task(void *arg)
     for (;;) {
         xQueueReceive(s_a2dp_raw_q, &audio_buf, portMAX_DELAY);
 
+        xSemaphoreTake(s_a2dp_raw_mux, portMAX_DELAY);
         if (!s_dec_opened) {
             esp_a2d_audio_buff_free(audio_buf);
+            xSemaphoreGive(s_a2dp_raw_mux);
             continue;
         }
 
@@ -270,12 +271,17 @@ static void bt_app_a2d_raw_audio_task(void *arg)
                 continue;
             }
 
+            if (in_raw.consumed == 0 || in_raw.consumed > in_raw.len) {
+                ESP_LOGW(BT_AV_TAG, "Decoder made no valid input progress");
+                break;
+            }
             audio_sink_srv_data_output(out_frame.buffer, out_frame.decoded_size);
             in_raw.buffer += in_raw.consumed;
             in_raw.len -= in_raw.consumed;
         }
 
         esp_a2d_audio_buff_free(audio_buf);
+        xSemaphoreGive(s_a2dp_raw_mux);
     }
 }
 
@@ -325,16 +331,10 @@ void bt_a2d_sink_ext_codec_postproc_flush(void)
     if (xSemaphoreTake(s_a2dp_raw_mux, portMAX_DELAY) != pdTRUE) {
         return;
     }
-    if (s_a2dp_dec_task != NULL) {
-        vTaskSuspend(s_a2dp_dec_task);
-    }
     if (s_a2dp_raw_q != NULL) {
         while (xQueueReceive(s_a2dp_raw_q, &audio_buf, 0) == pdTRUE) {
             esp_a2d_audio_buff_free(audio_buf);
         }
-    }
-    if (s_a2dp_dec_task != NULL) {
-        vTaskResume(s_a2dp_dec_task);
     }
     bt_app_audio_decoder_close();
     xSemaphoreGive(s_a2dp_raw_mux);
@@ -431,8 +431,10 @@ static void bt_app_a2d_hdl(uint16_t event, void *param)
         break;
     }
     case ESP_A2D_AUDIO_CFG_EVT:
+        xSemaphoreTake(s_a2dp_raw_mux, portMAX_DELAY);
         bt_app_audio_decoder_apply_mcc(&a2d->audio_cfg.mcc);
         bt_a2d_evt_int_codec_hdl(event, param);
+        xSemaphoreGive(s_a2dp_raw_mux);
         break;
     case ESP_A2D_SEP_REG_STATE_EVT: {
         bt_a2d_evt_ext_codec_hdl(event, param);
@@ -526,6 +528,8 @@ static void bt_av_hdl_stack_evt(uint16_t event, void *p_param)
 
 void app_main(void)
 {
+    s_a2dp_raw_mux = xSemaphoreCreateMutex();
+    assert(s_a2dp_raw_mux != NULL);
     ESP_ERROR_CHECK(bredr_app_common_init());
 
     bt_app_task_start_up();
