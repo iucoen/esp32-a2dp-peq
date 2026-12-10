@@ -116,3 +116,223 @@ I (128697) BT_AV: Undecoded audio package count: 400
 ## Troubleshooting
 
 For any technical queries, please open an [issue](https://github.com/espressif/esp-idf/issues) on GitHub. We will get back to you soon.
+
+## Parametric EQ over BLE
+
+The receiver exposes BLE control alongside Classic A2DP, with eight saved profiles
+and one temporary RAM working profile. Firmware supports twenty stereo biquads;
+the [native macOS app](tools/macos-peq/README.md) limits editing to **10 bands**.
+All profiles are designed for **44.1 kHz**. Other playback rates bypass only the
+filters. The selected profile's preamp and AVRCP volume remain active at every rate.
+
+### macOS app
+
+```sh
+make -C tools/macos-peq
+open "tools/macos-peq/build/PEQ Remote.app"
+```
+
+The app has live parameter editing, a logarithmic response graph like `mac-eq`,
+per-band enable switches, preset import/export, and explicit saving to device
+slots. Editing is live by default; profile selection and edits use RAM only.
+**Save** persists to the selected slot; **Save As…** chooses a slot and name for
+Custom. Saving also makes that saved slot the startup selection.
+The current playback selection remains unchanged by saving. See the
+[app guide](tools/macos-peq/README.md) for details.
+
+### RAM workflow and storage
+
+Load a saved slot (or a flat preset) into RAM. Configure the RAM profile's name,
+preamp, and band count. Each band update stages seven bytes of metadata, then
+one twenty-byte coefficient write applies that band atomically. All other bands
+remain unchanged. The writer applies changes at the next audio-block boundary,
+clearing the whole cascade's delay state for both channels. No crossfade is used.
+An interrupted band write leaves that band's previous coefficients and metadata
+intact. Earlier completed band updates remain applied.
+
+RAM contents survive BLE disconnects, but disappear on reboot. Selecting RAM,
+a saved slot, or bypass and toggling EQ do not write flash. A single COMMIT_RAM
+saves the complete working profile to the specified slot. Explicit deletion also
+writes flash. Failed saves leave the in-memory saved profiles unchanged.
+
+The on-flash magic is **PEQ3**. Previous formats are discarded without migration;
+playback starts in bypass when no valid store exists. A stored profile is 560
+bytes: occupied byte, band count, 16-byte NUL-terminated name, preamp u16, twenty
+20-byte coefficient records, then twenty 7-byte parameter records. Offsets are
+0, 1, 2, 18, 20, and 420 respectively. The saved startup slot is separate from
+the current runtime selection.
+
+Parameter record, all little-endian:
+
+| Offset | Size | Value |
+|---|---|---|
+| 0 | 2 | Integer frequency in Hz |
+| 2 | 2 | Unsigned Q8.8 Q |
+| 4 | 2 | Signed Q8.8 gain in dB |
+| 6 | 1 | Bits 0–6: LS=1, PK=2, HS=3, LP=4, HP=5; bit 7: enabled |
+
+All-zero metadata means unknown parameters (raw coefficient upload). Disabled
+bands retain their parameter record and use identity coefficients. Clients round
+gain and Q to 1/256 before coefficient design so device parameters reproduce the
+same coefficients. LP/HP use Butterworth Q irrespective of their stored Q.
+
+### Audio path and coefficient format
+
+```
+16-bit PCM -> combined preamp/volume gain -> signed 32-bit PCM
+           -> Q2.30 biquads -> restore Q1.31 -> truncate to 24 bits -> S/PDIF
+```
+
+Both gains have denominator 65536. Their product is rounded back to a 16-bit
+factor before multiplying the input. Biquads use separate left/right state,
+64-bit fixed-point accumulation, and direct 32-bit narrowing after each section.
+Samples are shifted from Q1.31 to Q2.30 only inside a nonempty, enabled cascade,
+providing approximately 6 dB of intermediate headroom, then restored to Q1.31.
+EQ-off and zero-band paths retain the original Q1.31 samples. There is no
+saturation: intermediate levels must fit Q2.30 and final output must fit Q1.31.
+Processing occurs between output blocks of up to 64 samples.
+
+Each section is five signed little-endian Q2.30 integers in `b0,b1,b2,a1,a2` order:
+
+```
+y[n] = b0*x[n] + b1*x[n-1] + b2*x[n-2] - a1*y[n-1] - a2*y[n-2]
+```
+
+`a0` is implicitly 1. Identity is `[1073741824,0,0,0,0]`. Values represent −2
+through just below +2. Coefficient design/range/stability validation belongs to
+the client. Both app and text CLI uploads validate Q2.30 range and quantized
+stability before modifying the receiver. Raw JSON coefficients must be validated
+by their author. The app graph evaluates the exact quantized coefficients.
+
+### Python client
+
+Requires `python3 -m pip install bleak`. Build/flash the updated firmware first:
+the client requires protocol 4. On macOS, `--device` accepts a CoreBluetooth UUID,
+not the Classic Bluetooth MAC. Discovery uses the service UUID; `--name` selects
+an advertised name if multiple receivers are present.
+
+```text
+Preamp: -6 dB
+Filter 1: ON PK Fc 1800 Hz Gain 4.25 dB Q 1.2
+Filter 2: ON LS Fc 180 Hz Gain -4 dB Q 0.71
+Filter 3: OFF PK Fc 1000 Hz Gain 0 dB Q 1
+```
+
+PK, LP, HP, LS/LSC, HS/HSC and their long names are supported case-insensitively.
+ON is optional, OFF preserves band position and metadata, and unknown directives
+are ignored. LP/HP use Butterworth Q. Above-Nyquist frequencies clamp to 22049 Hz.
+Preamp is attenuation only (−120…0 dB). Editable Q must fit unsigned Q8.8.
+
+```sh
+python3 tools/peq.py preview preset.txt --dry-run
+python3 tools/peq.py preview preset.txt       # RAM only; select preview
+python3 tools/peq.py commit 0                # save RAM; slot 0 is reboot default
+python3 tools/peq.py load-ram 0              # copy saved slot into RAM
+python3 tools/peq.py select 254              # play RAM
+python3 tools/peq.py upload 0 preset.txt --select
+python3 tools/peq.py status
+python3 tools/peq.py list
+python3 tools/peq.py get 0
+python3 tools/peq.py get 254
+python3 tools/peq.py select 0
+python3 tools/peq.py eq off
+python3 tools/peq.py eq on
+python3 tools/peq.py bypass
+python3 tools/peq.py delete 0
+```
+
+CLI slots are 0–7; the app labels them 1–8. `254` denotes RAM. `upload` loads,
+updates, and commits RAM in one invocation. `preview` performs no flash writes.
+`--bands N` pads/truncates to 0–20 bands. `--profile-name` overrides the stored
+name; otherwise the filename stem is truncated to 15 UTF-8 bytes. JSON raw
+profiles still use `{ "name":"Flat", "preamp":65535, "bands":[...] }` and may
+include a `parameters` array of seven-byte records. `get`/`list` return both.
+Raw profiles without metadata remain playable but cannot be parameter-edited.
+
+`eq off` bypasses the filters while retaining the selected profile's preamp
+and current volume. Non-44.1 kHz playback behaves the same way; returning to
+44.1 kHz restores the filters if the EQ switch is on. `bypass` deselects the
+profile and removes its preamp as well.
+
+### GATT protocol 4
+
+Service: `910678a0-b346-4d19-a96c-bbec6ea6433d`. All multibyte fields are LE.
+
+| Characteristic suffix | Access | Value |
+|---|---|---|
+| a1 | Read/write | Commands and selected snapshot |
+| a3 | Read | 20-byte status |
+| a4 | Write | Exactly 20 coefficient bytes for a pending UPDATE_BAND |
+
+Replace `a0` in the service UUID with the suffix. `a2` remains reserved. Writes
+are acknowledged and fit the default ATT MTU; prepared writes are rejected.
+
+| Opcode | Payload | Action |
+|---|---|---|
+| 01 LOAD_RAM | saved slot u8, or ff for flat | Copy to RAM; selection unchanged |
+| 02 CONFIGURE_RAM | count u8, preamp u16, name 0–15 bytes | Update RAM header; preserve bands; new bands are disabled identity |
+| 03 UPDATE_BAND | band index u8, seven parameter bytes | Stage one band; next a4 write atomically replaces it |
+| 04 COMMIT_RAM | destination slot u8 | Save complete RAM to slot; set startup slot; runtime selection unchanged |
+| 05 SELECT | saved slot u8, fe for RAM, ff for bypass | Change runtime selection only |
+| 06 EQ_ENABLE | bool u8 | Toggle filters, retaining preamp |
+| 07 READ_SLOT | saved slot u8, or fe for RAM | Select coefficient snapshot for control read |
+| 08 READ_PARAMS | saved slot u8, or fe for RAM | Select parameter snapshot for control read |
+| 09 CANCEL | none | Discard staged band, preserving RAM |
+| 0a DELETE | saved slot u8 | Delete saved profile; select bypass if currently playing it |
+| 0b BEGIN_UPDATE | none | Copy RAM to a separate upload buffer; keep playback unchanged |
+| 0c APPLY_UPDATE | none | Replace RAM with the completed upload and publish once |
+
+LOAD_RAM and CONFIGURE_RAM discard any pending band update. UPDATE_BAND replaces
+any prior band staging. Between BEGIN_UPDATE and APPLY_UPDATE, LOAD_RAM,
+CONFIGURE_RAM, and band writes edit only the upload buffer. RAM readback,
+selection, and playback continue using the previous completed profile.
+APPLY_UPDATE rejects a pending coefficient pair. CANCEL or disconnect discards
+the entire upload. COMMIT_RAM rejects any pending band or bulk update.
+Outside a bulk update, completed per-band changes still apply immediately.
+EQ_ENABLE starts on after reboot. Protocol 4 retains the `PEQ3` flash layout.
+Selecting an empty slot or uninitialized RAM fails. Zero-band RAM is valid.
+
+READ_SLOT returns 420 bytes: version=4 u8, slot u8, count u8, preamp u16,
+15-byte zero-padded name, then twenty 20-byte sections. READ_PARAMS returns 143
+bytes: version=4 u8, slot u8, count u8, then twenty 7-byte records. Use the status
+bitmap to distinguish empty slots from occupied zero-band profiles. Each snapshot
+supports ATT long reads. Updating RAM refreshes its coefficient snapshot.
+
+| Status offset | Size | Meaning |
+|---|---|---|
+| 0 | 1 | Version=4 |
+| 1 | 1 | Saved capacity=8 |
+| 2 | 1 | Band capacity=20 |
+| 3 | 1 | Current runtime selection: 0–7, fe RAM, ff bypass |
+| 4 | 1 | Band or bulk update staged |
+| 5 | 1 | Reserved=0 |
+| 6 | 1 | Flags: bit 0 selected profile eligible at 44100 Hz; bit 1 EQ on; bit 2 RAM loaded; bit 3 bulk update pending |
+| 7 | 1 | Saved slot occupancy bitmap |
+| 8 | 4 | Last processed sample rate; 0 before playback |
+| 12 | 4 | Published generation |
+| 16 | 4 | Applied generation |
+
+Paused playback may leave a generation pending until the next audio block.
+BLE supports one connection without pairing. No FIR upload is implemented.
+
+### Build and checks
+
+Use `idf.py reconfigure build` and `idf.py flash` to build/flash the firmware and
+partition table. Defaults enable dual-mode Classic/BLE and a larger single-app
+partition; NVS and application offsets are unchanged.
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+  -Icomponents/a2dp_utils/a2dp_sink_int_codec_utils \
+  components/a2dp_utils/a2dp_sink_int_codec_utils/peq.c tests/peq_test.c \
+  -o /tmp/peq-test
+/tmp/peq-test
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+  -Itests -Icomponents/a2dp_utils/a2dp_sink_int_codec_utils \
+  tests/audio_eq_control_test.c components/a2dp_utils/a2dp_sink_int_codec_utils/peq.c \
+  -o /tmp/peq-control-test
+/tmp/peq-control-test
+python3 -B tests/test_peq_client.py
+make -C tools/macos-peq test
+python3 -B tests/test_macos_peq.py
+```

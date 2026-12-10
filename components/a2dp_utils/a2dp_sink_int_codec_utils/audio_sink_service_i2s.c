@@ -19,6 +19,7 @@
 #include "freertos/ringbuf.h"
 #include "driver/i2s_std.h"
 #include "audio_sink_service.h"
+#include "audio_eq.h"
 
 #if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S)
 
@@ -194,13 +195,9 @@ static inline void spdif_frame(uint32_t *dst, int32_t left, int32_t right)
     if (++s_block_frame == 192) s_block_frame = 0;
 }
 
-/* Produce signed 32-bit PCM with headroom in precision for subsequent DSP. */
-static inline int32_t pcm_apply_gain(const uint8_t *p, uint16_t gain)
+static inline int16_t pcm16(const uint8_t *p)
 {
-    uint32_t raw = (uint32_t)p[0] | ((uint32_t)p[1] << 8);
-    int32_t sample = (int16_t)raw;
-    /* 16-bit signed PCM times unsigned 16-bit gain fits in int32_t. */
-    return sample * (int32_t)gain;
+    return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
 /* A short write is retried without advancing the encoder again. */
@@ -230,6 +227,7 @@ static bool spdif_write_pcm_impl(const uint8_t *data, size_t size)
         s_encoder_channels = s_i2s_cb.channels;
         s_block_frame = 0;
         s_pcm_tail_len = 0;
+        audio_eq_reset();
     }
     size_t n = 0;
     const size_t frame_bytes = s_encoder_channels * PCM_BYTES;
@@ -242,11 +240,14 @@ static bool spdif_write_pcm_impl(const uint8_t *data, size_t size)
         data += take;
         size -= take;
         if (s_pcm_tail_len != frame_bytes) continue;
-        uint16_t gain = atomic_load_explicit(&s_gain, memory_order_relaxed);
-        int32_t l = pcm_apply_gain(s_pcm_tail, gain);
-        int32_t r = s_encoder_channels == 2 ? pcm_apply_gain(s_pcm_tail + PCM_BYTES, gain) : l;
+        if (n == 0) audio_eq_prepare(s_encoder_rate);
+        uint16_t gain = audio_eq_gain(atomic_load_explicit(&s_gain, memory_order_relaxed));
+        int16_t left = pcm16(s_pcm_tail);
+        int16_t right = s_encoder_channels == 2 ? pcm16(s_pcm_tail + PCM_BYTES) : left;
+        int32_t l = audio_eq_process(0, left, gain);
+        int32_t r = audio_eq_process(1, right, gain);
         s_pcm_tail_len = 0;
-        /* Future 32-bit DSP belongs here, before S/PDIF truncation. */
+        /* EQ output remains signed 32-bit PCM until S/PDIF truncation. */
         spdif_frame(out + 4 * n++, l, r);
         if (n == SPDIF_CHUNK_FRAMES) {
             record_compute(n, esp_cpu_get_cycle_count() - compute_start);

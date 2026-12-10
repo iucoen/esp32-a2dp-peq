@@ -30,6 +30,7 @@
 #include "a2dp_sink_int_codec_utils.h"
 #include "a2dp_sink_ext_codec_utils.h"
 #include "audio_sink_service.h"
+#include "audio_eq.h"
 
 #define BT_A2DP_RAW_Q_DEPTH           24
 #define BT_A2DP_DECODE_TASK_STACK     4096
@@ -427,6 +428,15 @@ static void bt_app_enable_discovery(void)
      * before making the device discoverable. */
     ESP_ERROR_CHECK(esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE,
                                             ESP_BT_GENERAL_DISCOVERABLE));
+    /* Bluetooth SIG Appearance values for the BLE side of this identity. */
+#if CONFIG_EXAMPLE_DEVICE_TYPE_HEADPHONES
+    const uint16_t appearance = 0x0943; /* Headphones */
+#elif CONFIG_EXAMPLE_DEVICE_TYPE_HIFI_AUDIO
+    const uint16_t appearance = 0x0840; /* Generic Audio Sink */
+#else
+    const uint16_t appearance = 0x0841; /* Standalone Speaker */
+#endif
+    ESP_ERROR_CHECK(audio_eq_start_advertising(appearance));
     ESP_LOGI(BT_AV_TAG, "Bluetooth discovery enabled");
 }
 
@@ -614,7 +624,7 @@ static void bt_av_hdl_stack_evt(uint16_t event, void *p_param)
     switch (event) {
     /* when do the stack up, this event comes */
     case BT_APP_EVT_STACK_UP: {
-        esp_bt_gap_set_device_name(local_device_name);
+        ESP_ERROR_CHECK(esp_bt_gap_set_device_name(local_device_name));
         esp_bt_dev_register_callback(bt_app_dev_cb);
         esp_bt_gap_register_callback(bt_app_gap_cb);
 
@@ -652,6 +662,7 @@ void app_main(void)
     s_a2dp_raw_mux = xSemaphoreCreateMutex();
     assert(s_a2dp_raw_mux != NULL);
     ESP_ERROR_CHECK(bredr_app_common_init());
+    ESP_ERROR_CHECK(audio_eq_init(local_device_name));
 
     bt_app_task_start_up();
     /* bluetooth device name, connection mode and profile set up */

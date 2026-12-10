@@ -1,0 +1,132 @@
+#define AUDIO_EQ_HOST_TEST
+#include "../components/a2dp_utils/a2dp_sink_int_codec_utils/audio_eq.c"
+#include <assert.h>
+#include <stdio.h>
+
+static int cmd(const uint8_t *data, size_t len) { return control(data, len); }
+#define CMD(...) cmd((const uint8_t[]){__VA_ARGS__}, sizeof((uint8_t[]){__VA_ARGS__}))
+static void send_coefficient(int32_t b0) {
+    uint8_t wire[20] = {0}; put32(wire, (uint32_t)b0);
+    assert(coefficients(wire, sizeof(wire)) == ESP_GATT_OK);
+}
+
+static void atomic_upload(void) {
+    assert(CMD(1,255) == ESP_GATT_OK);
+    assert(CMD(2,1,0,128,'O','l','d') == ESP_GATT_OK);
+    assert(CMD(3,0,0,0,0,0,0,0,0) == ESP_GATT_OK);
+    send_coefficient(1 << 29);
+    assert(CMD(5,254) == ESP_GATT_OK);
+    audio_eq_prepare(44100);
+    profile_t previous = s_ram;
+    uint32_t generation = atomic_load(&s_generation);
+    unsigned writes = flash_writes;
+
+    assert(CMD(12) == ESP_GATT_ERR_UNLIKELY);
+    assert(CMD(11) == ESP_GATT_OK);
+    assert(CMD(11) == ESP_GATT_ERR_UNLIKELY);
+    assert(CMD(1,255) == ESP_GATT_OK); /* Flat unity must not reach playback. */
+    audio_eq_prepare(44100);
+    assert(audio_eq_gain(65535) == 32768);
+    assert(CMD(2,2,0,64,'N','e','w') == ESP_GATT_OK);
+    assert(CMD(3,0,0,0,0,0,0,0,0) == ESP_GATT_OK);
+    send_coefficient(1 << 29);
+    assert(CMD(3,1,0,0,0,0,0,0,0) == ESP_GATT_OK);
+    assert(CMD(12) == ESP_GATT_ERR_UNLIKELY); /* Incomplete coefficient pair. */
+    assert(CMD(4,1) == ESP_GATT_ERR_UNLIKELY); /* Cannot persist staging. */
+    assert(CMD(7,254) == ESP_GATT_OK && s_view[2] == 1);
+    assert(!memcmp(&s_ram, &previous, sizeof(previous)));
+    assert(atomic_load(&s_generation) == generation);
+    assert(CMD(9) == ESP_GATT_OK); /* Cancel discards the whole replacement. */
+    assert(!s_uploading && !s_staging);
+    assert(!memcmp(&s_ram, &previous, sizeof(previous)));
+
+    assert(CMD(11) == ESP_GATT_OK);
+    assert(CMD(1,255) == ESP_GATT_OK);
+    cancel_update(); /* Same cleanup used by the disconnect callback. */
+    assert(!memcmp(&s_ram, &previous, sizeof(previous)));
+    assert(CMD(12) == ESP_GATT_ERR_UNLIKELY);
+
+    assert(CMD(11) == ESP_GATT_OK);
+    assert(CMD(1,255) == ESP_GATT_OK);
+    assert(CMD(2,1,0,64,'N','e','w') == ESP_GATT_OK);
+    assert(CMD(3,0,0,0,0,0,0,0,0) == ESP_GATT_OK);
+    send_coefficient(1 << 30);
+    assert(atomic_load(&s_generation) == generation);
+    assert(CMD(12) == ESP_GATT_OK);
+    assert(atomic_load(&s_generation) == generation + 1);
+    assert(!s_uploading && s_active == RAM_PROFILE);
+    assert(s_ram.preamp == 16384 && !strcmp(s_ram.name, "New"));
+    assert(audio_eq_gain(65535) == 32768); /* Writer applies at next boundary. */
+    audio_eq_prepare(44100);
+    assert(audio_eq_gain(65535) == 16384);
+    assert(audio_eq_process(0, 10000, audio_eq_gain(65535)) == 163840000);
+    assert(flash_writes == writes);
+
+    /* Transactions also support a zero-band, preamp-only replacement. */
+    assert(CMD(11) == ESP_GATT_OK);
+    assert(CMD(2,0,0,128,'P') == ESP_GATT_OK);
+    assert(CMD(12) == ESP_GATT_OK);
+    audio_eq_prepare(48000);
+    assert(!s_dsp.enabled && audio_eq_gain(65535) == 32768);
+}
+int main(void) {
+    memset(&s_store, 0, sizeof(s_store));
+    s_store.magic = STORE_MAGIC; s_store.active = NO_PROFILE; s_active = NO_PROFILE;
+    assert(CMD(5,254) == ESP_GATT_OUT_OF_RANGE);
+    assert(CMD(4,0) == ESP_GATT_ERR_UNLIKELY);
+    assert(CMD(1,255) == ESP_GATT_OK); /* Load flat into RAM. */
+    assert(s_ram.enabled && s_ram.bands == 0 && s_ram.preamp == 65535);
+    assert(CMD(2,2,0,128,'T','e','s','t') == ESP_GATT_OK);
+    assert(s_ram.bands == 2 && s_ram.coeff[0].b0 == 1<<30);
+    assert(s_ram.params[0][6] == 2); /* Disabled PK metadata retained. */
+    assert(CMD(5,254) == ESP_GATT_OK);
+    audio_eq_reset(); audio_eq_prepare(44100);
+    assert(audio_eq_gain(65535) == 32768);
+    /* Incomplete band update cannot alter the active profile or be committed. */
+    assert(CMD(3,0,232,3,0,1,0,0,130) == ESP_GATT_OK);
+    assert(CMD(4,0) == ESP_GATT_ERR_UNLIKELY);
+    assert(s_ram.coeff[0].b0 == 1<<30);
+    assert(CMD(9) == ESP_GATT_OK);
+    uint8_t extra[20] = {0};
+    assert(coefficients(extra,20) == ESP_GATT_OUT_OF_RANGE);
+    assert(CMD(3,0,232,3,0,1,0,0,130) == ESP_GATT_OK);
+    s_dsp.state[0][0].y1 = 123; s_dsp.state[1][1].x2 = 456;
+    send_coefficient(1<<29);
+    assert(s_dsp.config.coeff[0].b0 == 1<<30); /* Writer has not reached boundary. */
+    assert(s_ram.coeff[0].b0 == 1<<29 && s_ram.params[0][6] == 130);
+    assert(s_ram.coeff[1].b0 == 1<<30); /* Other band preserved. */
+    audio_eq_prepare(44100);
+    assert(s_dsp.config.coeff[0].b0 == 1<<29);
+    peq_state_t zero[2][PEQ_MAX_BANDS] = {0};
+    assert(!memcmp(s_dsp.state, zero, sizeof(zero))); /* Both channels reset. */
+    audio_eq_prepare(48000);
+    assert(!s_dsp.enabled && audio_eq_gain(65535) == 32768);
+    audio_eq_prepare(44100);
+    assert(s_dsp.enabled && audio_eq_gain(65535) == 32768);
+    assert(flash_writes == 0); /* Load, configure, band update, select, cancel: RAM only. */
+    assert(CMD(4,2) == ESP_GATT_OK);
+    assert(flash_writes == 1 && s_store.active == 2 && s_active == RAM_PROFILE);
+    assert(!memcmp(&s_store.profile[2], &s_ram, sizeof(profile_t)));
+    assert(CMD(7,2) == ESP_GATT_OK && s_view_len == 420 && s_view[2] == 2);
+    assert(CMD(8,2) == ESP_GATT_OK && s_view_len == 143 && s_view[9] == 130);
+    assert(CMD(5,2) == ESP_GATT_OK && s_active == 2 && flash_writes == 1);
+    assert(CMD(5,255) == ESP_GATT_OK && s_active == 255 && flash_writes == 1);
+    assert(CMD(1,2) == ESP_GATT_OK && !memcmp(&s_ram,&s_store.profile[2],sizeof(s_ram)));
+    assert(CMD(5,254) == ESP_GATT_OK);
+    flash_failure = true;
+    assert(CMD(4,3) == ESP_GATT_ERR_UNLIKELY);
+    assert(!s_store.profile[3].enabled && s_store.active == 2 && s_active == 254);
+    flash_failure = false;
+    assert(CMD(2,0,255,255,'P') == ESP_GATT_OK); /* Preamp-only. */
+    assert(s_ram.bands == 0);
+    assert(CMD(3,0,232,3,0,1,0,0,130) == ESP_GATT_OUT_OF_RANGE);
+    assert(CMD(2,21,0,128) == ESP_GATT_OUT_OF_RANGE);
+    assert(CMD(5,8) == ESP_GATT_OUT_OF_RANGE);
+    assert(CMD(3) == ESP_GATT_INVALID_ATTR_LEN);
+    assert(CMD(1,7) == ESP_GATT_OUT_OF_RANGE);
+    assert(CMD(8,99) == ESP_GATT_OUT_OF_RANGE);
+    assert(CMD(4,8) == ESP_GATT_OUT_OF_RANGE);
+    assert(CMD(10,2) == ESP_GATT_OK && !s_store.profile[2].enabled);
+    atomic_upload();
+    puts("RAM editing, per-band atomic apply, state reset, no-flash selection, commit/readback, and failure tests passed");
+}
