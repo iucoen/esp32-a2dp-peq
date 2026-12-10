@@ -9,6 +9,9 @@
 #include <stdbool.h>
 #include <stdatomic.h>
 #include "esp_log.h"
+#include "esp_cpu.h"
+#include "esp_timer.h"
+#include <inttypes.h>
 #include "esp_a2dp_api.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -58,6 +61,42 @@ static void audio_sink_srv_i2s_task_handler(void *arg);
 /* audio sink service for i2s control block */
 static audio_sink_srv_i2s_cb_t s_i2s_cb;
 static _Atomic uint16_t s_gain = 65535;
+/* Temporary playback diagnostics: no allocation, one report per five seconds. */
+static _Atomic uint32_t s_pcm_overflows, s_pcm_dropped_frames;
+static uint32_t s_pcm_underflows;
+static uint64_t s_compute_cycles, s_compute_frames;
+static uint32_t s_peak_cycles_per_frame;
+static int64_t s_last_compute_report;
+
+static void record_compute(size_t frames, uint32_t cycles)
+{
+    if (!frames) return;
+    s_compute_cycles += cycles;
+    s_compute_frames += frames;
+    uint32_t per_frame = cycles / frames;
+    if (per_frame > s_peak_cycles_per_frame) s_peak_cycles_per_frame = per_frame;
+}
+
+static void report_compute(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (now - s_last_compute_report < 5000000 || !s_compute_frames) return;
+    const uint64_t hz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * UINT64_C(1000000);
+    uint32_t avg = s_compute_cycles * s_i2s_cb.sample_rate * 1000 / (s_compute_frames * hz);
+    uint32_t peak = (uint64_t)s_peak_cycles_per_frame * s_i2s_cb.sample_rate * 1000 / hz;
+    size_t bytes = 0;
+    vRingbufferGetInfo(s_i2s_cb.ringbuf, NULL, NULL, NULL, NULL, &bytes);
+    ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG,
+             "Writer compute: avg=%" PRIu32 ".%" PRIu32 "%% peak=%" PRIu32 ".%" PRIu32
+             "%% PCM=%u samples underflows=%" PRIu32 " overflows=%" PRIu32 " dropped=%" PRIu32 " samples",
+             avg / 10, avg % 10, peak / 10, peak % 10,
+             (unsigned)(bytes / (s_i2s_cb.channels * PCM_BYTES)), s_pcm_underflows,
+             atomic_exchange(&s_pcm_overflows, 0), atomic_exchange(&s_pcm_dropped_frames, 0));
+    s_compute_cycles = s_compute_frames = 0;
+    s_peak_cycles_per_frame = s_pcm_underflows = 0;
+    s_last_compute_report = now;
+}
+
 
 void audio_sink_srv_set_gain(uint16_t gain)
 {
@@ -194,6 +233,7 @@ static bool spdif_write_pcm_impl(const uint8_t *data, size_t size)
     }
     size_t n = 0;
     const size_t frame_bytes = s_encoder_channels * PCM_BYTES;
+    uint32_t compute_start = esp_cpu_get_cycle_count();
     while (size) {
         size_t take = frame_bytes - s_pcm_tail_len;
         if (take > size) take = size;
@@ -209,10 +249,13 @@ static bool spdif_write_pcm_impl(const uint8_t *data, size_t size)
         /* Future 32-bit DSP belongs here, before S/PDIF truncation. */
         spdif_frame(out + 4 * n++, l, r);
         if (n == SPDIF_CHUNK_FRAMES) {
+            record_compute(n, esp_cpu_get_cycle_count() - compute_start);
             if (!spdif_send(out, sizeof(out))) return false;
             n = 0;
+            compute_start = esp_cpu_get_cycle_count();
         }
     }
+    record_compute(n, esp_cpu_get_cycle_count() - compute_start);
     return !n || spdif_send(out, n * 4 * sizeof(uint32_t));
 }
 
@@ -223,6 +266,7 @@ static void spdif_write_pcm(const uint8_t *data, size_t size)
         s_block_frame = 0;
         s_pcm_tail_len = 0;
     }
+    report_compute();
 }
 
 
@@ -249,6 +293,7 @@ static void audio_sink_srv_i2s_task_handler(void *arg)
                 /* receive data from ringbuffer and write it to I2S DMA transmit buffer */
                 data = (uint8_t *)xRingbufferReceiveUpTo(s_i2s_cb.ringbuf, &item_size, (TickType_t)pdMS_TO_TICKS(20), item_size_upto);
                 if (item_size == 0) {
+                    ++s_pcm_underflows;
                     ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer underflowed! mode changed: RINGBUFFER_MODE_PREFETCHING");
                     s_i2s_cb.ringbuffer_mode = RINGBUFFER_MODE_PREFETCHING;
                     break;
@@ -460,6 +505,7 @@ size_t audio_sink_srv_data_output(const uint8_t *data, size_t size)
     }
 
     if (s_i2s_cb.ringbuffer_mode == RINGBUFFER_MODE_DROPPING) {
+        atomic_fetch_add(&s_pcm_dropped_frames, size / (s_i2s_cb.channels * PCM_BYTES));
         vRingbufferGetInfo(s_i2s_cb.ringbuf, NULL, NULL, NULL, NULL, &item_size);
         if (item_size <= RINGBUF_PREFETCH_WATER_LEVEL) {
             ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer data decreased! mode changed: RINGBUFFER_MODE_PROCESSING");
@@ -471,6 +517,8 @@ size_t audio_sink_srv_data_output(const uint8_t *data, size_t size)
     done = xRingbufferSend(s_i2s_cb.ringbuf, (void *)data, size, (TickType_t)0);
 
     if (!done) {
+        atomic_fetch_add(&s_pcm_overflows, 1);
+        atomic_fetch_add(&s_pcm_dropped_frames, size / (s_i2s_cb.channels * PCM_BYTES));
         ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer overflowed, ready to decrease data! mode changed: RINGBUFFER_MODE_DROPPING");
         s_i2s_cb.ringbuffer_mode = RINGBUFFER_MODE_DROPPING;
     }

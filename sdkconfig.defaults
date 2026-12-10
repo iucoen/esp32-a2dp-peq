@@ -13,3 +13,6 @@ CONFIG_BT_A2DP_CODEC_AAC_ENABLED=y
 
 # Split at the PCM ringbuffer: Bluetooth/decoder on core 0, writer/DSP on core 1.
 CONFIG_FREERTOS_UNICORE=n
+
+# Optimize the audio pipeline for real-time throughput.
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
