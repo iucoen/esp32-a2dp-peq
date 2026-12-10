@@ -8,12 +8,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
+#include <stdatomic.h>
 #include "esp_avrc_api.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_bt_device.h"
 #include "esp_gap_bt_api.h"
 #include "esp_a2dp_api.h"
@@ -384,6 +386,63 @@ static void bt_app_dev_cb(esp_bt_dev_cb_event_t event, esp_bt_dev_cb_param_t *pa
     bredr_app_dev_evt_def_hdl(event, param);
 }
 
+static void bt_app_log_device_class(const char *phase)
+{
+    esp_bt_cod_t cod = {0};
+    esp_err_t err = esp_bt_gap_get_cod(&cod);
+    if (err == ESP_OK) {
+        uint32_t raw = (cod.service << 13) | (cod.major << 8) |
+                       (cod.minor << 2) | cod.reserved_2;
+        ESP_LOGI(BT_AV_TAG, "%s device class: 0x%06" PRIx32
+                 " (major=%u, minor=%u, services=0x%03x)",
+                 phase, raw, (unsigned)cod.major, (unsigned)cod.minor,
+                 (unsigned)cod.service);
+    } else {
+        ESP_LOGW(BT_AV_TAG, "%s: Read device class failed: %s", phase, esp_err_to_name(err));
+    }
+}
+
+static esp_timer_handle_t s_cod_log_timer;
+static unsigned s_registered_seps;
+static atomic_bool s_discovery_enabled;
+
+static void bt_app_enable_discovery(void)
+{
+    if (atomic_exchange(&s_discovery_enabled, true)) {
+        return;
+    }
+    /* Set the discovery device class, preserving profile service bits. */
+    esp_bt_cod_t cod = {
+        .major = ESP_BT_COD_MAJOR_DEV_AV,
+#if CONFIG_EXAMPLE_DEVICE_TYPE_HEADPHONES
+        .minor = 0x06, /* Headphones */
+#elif CONFIG_EXAMPLE_DEVICE_TYPE_HIFI_AUDIO
+        .minor = 0x0a, /* Hi-Fi Audio */
+#else
+        .minor = 0x05, /* Loudspeaker */
+#endif
+    };
+    ESP_ERROR_CHECK(esp_bt_gap_set_cod(cod, ESP_BT_SET_COD_MAJOR_MINOR));
+    /* Both requests run on the BTC queue in order: update the class
+     * before making the device discoverable. */
+    ESP_ERROR_CHECK(esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE,
+                                            ESP_BT_GENERAL_DISCOVERABLE));
+    ESP_LOGI(BT_AV_TAG, "Bluetooth discovery enabled");
+}
+
+static void bt_app_log_startup_class(void *arg)
+{
+    (void)arg;
+    if (!atomic_load(&s_discovery_enabled)) {
+        ESP_LOGW(BT_AV_TAG, "Endpoint registration did not enable discovery; enabling startup fallback");
+        bt_app_enable_discovery();
+        /* Allow the queued update to run before inspecting the local cache. */
+        ESP_ERROR_CHECK(esp_timer_start_once(s_cod_log_timer, 100000));
+        return;
+    }
+    bt_app_log_device_class("Startup");
+}
+
 static void bt_app_gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
 {
     bredr_app_gap_evt_def_hdl(event, param);
@@ -397,7 +456,17 @@ static void bt_app_a2d_hdl(uint16_t event, void *param)
     case ESP_A2D_PROF_STATE_EVT: {
         if (ESP_A2D_INIT_SUCCESS == a2d->a2d_prof_stat.init_state) {
             ESP_LOGI(BT_AV_TAG, "A2DP PROF STATE: Init Complete");
+            s_registered_seps = 0;
+            atomic_store(&s_discovery_enabled, false);
             bt_app_register_a2dp_sink_seps();
+            if (s_cod_log_timer == NULL) {
+                const esp_timer_create_args_t timer_args = {
+                    .callback = bt_app_log_startup_class,
+                    .name = "cod_log",
+                };
+                ESP_ERROR_CHECK(esp_timer_create(&timer_args, &s_cod_log_timer));
+            }
+            ESP_ERROR_CHECK(esp_timer_start_once(s_cod_log_timer, 1000000));
 
             /* Get the default value of the delay value */
             esp_a2d_sink_get_delay_value();
@@ -415,6 +484,9 @@ static void bt_app_a2d_hdl(uint16_t event, void *param)
     case ESP_A2D_CONNECTION_STATE_EVT: {
         if (a2d->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
             bt_a2d_sink_ext_codec_postproc_flush();
+        }
+        if (a2d->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+            bt_app_log_device_class("Connected");
         }
         bt_a2d_evt_int_codec_hdl(event, param);
         break;
@@ -439,6 +511,10 @@ static void bt_app_a2d_hdl(uint16_t event, void *param)
         break;
     case ESP_A2D_SEP_REG_STATE_EVT: {
         bt_a2d_evt_ext_codec_hdl(event, param);
+        if (a2d->a2d_sep_reg_stat.reg_state == ESP_A2D_SEP_REG_SUCCESS &&
+            ++s_registered_seps == 2) {
+            bt_app_enable_discovery();
+        }
         break;
     }
     default:
@@ -556,8 +632,8 @@ static void bt_av_hdl_stack_evt(uint16_t event, void *p_param)
         /* Get local device name */
         esp_bt_gap_get_device_name();
 
-        /* set discoverable and connectable mode, wait to be connected */
-        esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
+        /* Discovery is enabled after both codec endpoints are registered and
+         * the configured device class has been queued. */
         break;
     }
     /* others */

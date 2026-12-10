@@ -5,4 +5,21 @@ menu "A2DP Example Configuration"
         help
             Use this option to set local device name.
 
+    choice EXAMPLE_DEVICE_TYPE
+        prompt "Bluetooth Device Type"
+        default EXAMPLE_DEVICE_TYPE_HEADPHONES
+        help
+            Select the Bluetooth discovery device class reported to the source.
+            This does not change the local device name or audio output.
+
+        config EXAMPLE_DEVICE_TYPE_HEADPHONES
+            bool "Headphones"
+
+        config EXAMPLE_DEVICE_TYPE_HIFI_AUDIO
+            bool "Hi-Fi Audio"
+
+        config EXAMPLE_DEVICE_TYPE_SPEAKER
+            bool "Speakers"
+    endchoice
+
 endmenu
