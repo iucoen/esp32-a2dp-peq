@@ -2367,7 +2367,6 @@ CONFIG_ESP_WIFI_REMOTE_EAP_ENABLED=y
 #
 # default:
 # CONFIG_FREERTOS_SMP is not set
-# default:
 # CONFIG_FREERTOS_UNICORE is not set
 # default:
 CONFIG_FREERTOS_HZ=100

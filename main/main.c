@@ -310,8 +310,8 @@ void bt_a2d_sink_ext_codec_postproc_start(void)
         ESP_LOGE(BT_AV_TAG, "A2DP raw queue create failed");
         return;
     }
-    if (xTaskCreate(bt_app_a2d_raw_audio_task, "a2dp_raw_dec", BT_A2DP_DECODE_TASK_STACK,
-                    NULL, BT_A2DP_DECODE_TASK_PRIO, &s_a2dp_dec_task) != pdPASS) {
+    if (xTaskCreatePinnedToCore(bt_app_a2d_raw_audio_task, "a2dp_raw_dec", BT_A2DP_DECODE_TASK_STACK,
+                    NULL, BT_A2DP_DECODE_TASK_PRIO, &s_a2dp_dec_task, 0) != pdPASS) {
         vQueueDelete(s_a2dp_raw_q);
         s_a2dp_raw_q = NULL;
         s_a2dp_dec_task = NULL;

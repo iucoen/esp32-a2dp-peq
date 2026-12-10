@@ -349,8 +349,8 @@ void audio_sink_srv_start(void)
         goto err_rb;
     }
     if (s_i2s_cb.write_task_handle == NULL) {
-        if (xTaskCreate(audio_sink_srv_i2s_task_handler, "BtI2STask", SPDIF_WRITER_STACK_BYTES, NULL,
-                        configMAX_PRIORITIES - 3, &s_i2s_cb.write_task_handle) != pdPASS) {
+        if (xTaskCreatePinnedToCore(audio_sink_srv_i2s_task_handler, "BtI2STask", SPDIF_WRITER_STACK_BYTES, NULL,
+                        configMAX_PRIORITIES - 3, &s_i2s_cb.write_task_handle, 1) != pdPASS) {
             ESP_LOGE(AUDIO_SNK_SRV_I2S_TAG, "%s, Task create failed", __func__);
             goto err_task;
         }
