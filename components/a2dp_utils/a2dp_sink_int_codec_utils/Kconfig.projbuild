@@ -3,7 +3,7 @@ menu "A2DP Sink Internal Codec Example Configuration"
         prompt "A2DP Sink Output"
         default EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
         help
-            Select to use Internal DAC or external I2S driver
+            Select 3.3 V S/PDIF, internal DAC, or idle output.
 
         config EXAMPLE_A2DP_SINK_OUTPUT_INTERNAL_DAC
             depends on IDF_TARGET_ESP32
@@ -14,9 +14,12 @@ menu "A2DP Sink Internal Codec Example Configuration"
                 because the audio data are already 16-bit width
 
         config EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
-            bool "External I2S Codec"
+            bool "3.3 V S/PDIF"
             help
-                Select this to use External I2S sink output
+                Generate a 3.3 V logic-level, 24-bit stereo S/PDIF stream
+                on one GPIO using the I2S peripheral. Feed a compatible
+                TOSLINK transmitter or the coaxial output circuit in README.md.
+                No external clock pins are needed.
 
         config EXAMPLE_A2DP_SINK_OUTPUT_IDLE
             bool "Idle Output"
@@ -25,25 +28,12 @@ menu "A2DP Sink Internal Codec Example Configuration"
 
     endchoice
 
-    config EXAMPLE_I2S_LRCK_PIN
-        int "I2S LRCK (WS) GPIO"
-        default 27
-        depends on EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
-        help
-            GPIO number to use for I2S LRCK(WS) Driver.
-
-    config EXAMPLE_I2S_BCK_PIN
-        int "I2S BCK GPIO"
-        default 26
-        depends on EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
-        help
-            GPIO number to use for I2S BCK Driver.
-
     config EXAMPLE_I2S_DATA_PIN
-        int "I2S DATA GPIO"
-        default 25
+        int "S/PDIF output GPIO"
+        default 23
         depends on EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
         help
-            GPIO number to use for I2S Data Driver.
+            GPIO carrying the 3.3 V encoded S/PDIF signal. Connect it to a
+            compatible TOSLINK transmitter or the coaxial circuit in README.md.
 
 endmenu

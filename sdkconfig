@@ -721,7 +721,20 @@ CONFIG_PARTITION_TABLE_MD5=y
 #
 # default:
 CONFIG_EXAMPLE_LOCAL_DEVICE_NAME="ESP_SPEAKER_AAC"
+# default:
+CONFIG_EXAMPLE_DEVICE_TYPE_HEADPHONES=y
+# default:
+# CONFIG_EXAMPLE_DEVICE_TYPE_HIFI_AUDIO is not set
+# default:
+# CONFIG_EXAMPLE_DEVICE_TYPE_SPEAKER is not set
 # end of A2DP Example Configuration
+
+#
+# BR/EDR App Common Example Configuration
+#
+# default:
+CONFIG_EXAMPLE_SSP_ENABLED=y
+# end of BR/EDR App Common Example Configuration
 
 #
 # A2DP Sink Internal Codec Example Configuration
@@ -733,18 +746,8 @@ CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S=y
 # default:
 # CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_IDLE is not set
 # default:
-CONFIG_EXAMPLE_I2S_LRCK_PIN=27
-# default:
-CONFIG_EXAMPLE_I2S_BCK_PIN=26
 CONFIG_EXAMPLE_I2S_DATA_PIN=23
 # end of A2DP Sink Internal Codec Example Configuration
-
-#
-# BR/EDR App Common Example Configuration
-#
-# default:
-CONFIG_EXAMPLE_SSP_ENABLED=y
-# end of BR/EDR App Common Example Configuration
 
 #
 # Compiler options
@@ -2537,8 +2540,6 @@ CONFIG_FREERTOS_TASK_NOTIFICATION_ARRAY_ENTRIES=1
 #
 # Port
 #
-# default:
-CONFIG_FREERTOS_TASK_FUNCTION_WRAPPER=y
 # default:
 # CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK is not set
 # default:

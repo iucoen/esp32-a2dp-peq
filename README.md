@@ -1,61 +1,76 @@
+# Bluetooth A2DP to S/PDIF (AAC/SBC)
+
 | Supported Targets | ESP32 | ESP32-S31 |
 | ----------------- | ----- | --------- |
 
-A2DP-SINK-STREAM-AAC EXAMPLE
-======================
+Bluetooth audio receiver with software SBC/AAC-LC decoding, 24-bit stereo
+S/PDIF output, AVRCP volume control, and BLE-controlled parametric EQ.
 
-Example of A2DP audio sink role with **external codec** and **software decoding** (SBC and AAC).
-
-This example uses the Bluedroid **external codec** path: encoded media (SBC or MPEG-2/4 AAC) is delivered to the application through `esp_a2d_sink_register_audio_data_callback()`. The application decodes the stream with [esp_audio_codec](https://components.espressif.com/components/espressif/esp_audio_codec).
+The Bluedroid external-codec path delivers encoded media through
+`esp_a2d_sink_register_audio_data_callback()`. The application decodes it with
+[esp_audio_codec](https://components.espressif.com/components/espressif/esp_audio_codec),
+applies volume and EQ, and encodes the samples as S/PDIF. The ESP32's I2S
+peripheral clocks the encoded S/PDIF waveform out through a single GPIO.
 
 ## Required components
 
-- [bt_app_core_utils](../common/bt_app_core_utils)
-- [bredr_app_common_utils](../common/bredr_app_common_utils)
-- [a2dp_sink_common_utils](../common/a2dp_utils/a2dp_sink_common_utils)
-- [a2dp_sink_int_codec_utils](../common/a2dp_utils/a2dp_sink_int_codec_utils) (I2S / DAC output)
-- [a2dp_sink_ext_codec_utils](../common/a2dp_utils/a2dp_sink_ext_codec_utils)
+- [bt_app_core_utils](components/bt_app_core_utils)
+- [bredr_app_common_utils](components/bredr_app_common_utils)
+- [a2dp_sink_int_codec_utils](components/a2dp_utils/a2dp_sink_int_codec_utils),
+  including the S/PDIF output and EQ implementation
+- ESP-IDF's common `a2dp_sink_common_utils` and `a2dp_sink_ext_codec_utils`
 - [espressif/esp_audio_codec](https://components.espressif.com/components/espressif/esp_audio_codec)
 
-Detailed information can be viewed through the [../common/README.md](../common/README.md).
+Component locations and dependencies are declared in
+[main/idf_component.yml](main/idf_component.yml).
 
-## How to use this example
+## How to use this receiver
 
-### Hardware Required
+### Hardware and S/PDIF wiring
 
-#### ESP32
+The checked-in configuration outputs **3.3 V logic-level S/PDIF on GPIO23**.
+This can feed a TOSLINK transmitter with a compatible 3.3 V logic input, or
+a coaxial output circuit. For TOSLINK, connect the signal and ground to the
+transmitter and power it according to its module specifications.
 
-To play the sound, there is a need of loudspeaker and possibly an external I2S codec. Otherwise the example will only show a count of audio data packets received silently. Internal DAC can be selected and in this case external I2S codec may not be needed.
+For **coaxial S/PDIF**, connect GPIO23 to an RCA output socket through this network:
 
-For the I2S codec, pick whatever chip or board works for you; this code was written using a PCM5102 chip, but other I2S boards and chips will probably work as well. The default I2S connections are shown below, but these can be changed in menuconfig:
+```text
+ESP32 GPIO23 --[ R1: 220 ohm ]--+--[ C1: 100 nF ]---> RCA center (S/PDIF)
+                                |         (104)
+                         [ R2: 100 ohm ]
+                                |
+ESP32 GND ----------------------+------------------------> RCA outer shield (GND)
+```
 
-| ESP pin   | I2S signal   |
-| :-------- | :----------- |
-| GPIO27    | LRCK         |
-| GPIO25    | DATA         |
-| GPIO26    | BCK          |
+- **R1:** 220 ohm, in series with the GPIO.
+- **R2:** 100 ohm, from the R1/C1 junction to ESP32 ground.
+- **C1:** 100 nF (0.1 microfarad), marked **104**, in series between that junction
+  and the RCA center pin.
+- Connect the RCA outer shield directly to ESP32 ground.
 
-If the internal DAC is selected, analog audio will be available on GPIO25 and GPIO26. The output resolution on these pins will always be limited to 8 bit because of the internal structure of the DACs.
+Use 220 ohm for R1. Values of 270 ohm or 330 ohm may also work, with a lower
+signal level.
 
-#### ESP32-S31
-
-The default output is I2S. If I2S is used, it can be configured through menuconfig. The default I2S connections are shown below:
-
-| ESP pin   | I2S signal   |
-| :-------- | :----------- |
-| GPIO3     | LRCK         |
-| GPIO4     | DATA         |
-| GPIO2     | BCK          |
-
-Currently, DAC is not supported.
+Connect the RCA socket to the receiving device's coaxial S/PDIF input with a
+75-ohm coaxial cable. Only the signal GPIO and ground are connected; LRCK/WS
+and BCK pins are unused.
 
 ### Configure the project
 
-```
+```sh
 idf.py menuconfig
 ```
 
-* Choose external I2S codec or internal DAC for audio output, and configure the output PINs under A2DP Sink Internal Codec Example Configuration.
+Under **A2DP Sink Internal Codec Example Configuration**:
+
+- Select **3.3 V S/PDIF**.
+- Set **S/PDIF output GPIO** (`CONFIG_EXAMPLE_I2S_DATA_PIN`) to **23**, or another
+  suitable output GPIO, and use that pin in the circuit above.
+- Clock pins are unused and have no menuconfig settings.
+
+Under **A2DP Example Configuration**, configure the Bluetooth device name and
+select Headphones, Hi-Fi Audio, or Speakers as the advertised device type.
 
 ### Stream Endpoint (SEP) registration
 
@@ -94,7 +109,7 @@ idf.py -p PORT flash monitor
 
 ## Example Output
 
-After the program is started, the example starts inquiry scan and page scan, awaiting being discovered and connected. Other bluetooth devices such as smart phones can discover a device named "ESP_SPEAKER_AAC". A smartphone or another ESP-IDF example of A2DP source can be used to connect to the local device.
+After the program is started, the example starts inquiry scan and page scan, awaiting being discovered and connected. Other Bluetooth devices can discover the receiver under the name configured in menuconfig (`CONFIG_EXAMPLE_LOCAL_DEVICE_NAME`). A smartphone or another ESP-IDF example of A2DP source can be used to connect to the local device.
 
 Once A2DP connection is set up, there will be a notification message with the remote device's bluetooth MAC address like the following:
 
@@ -122,8 +137,10 @@ For any technical queries, please open an [issue](https://github.com/espressif/e
 The receiver exposes BLE control alongside Classic A2DP, with eight saved profiles
 and one temporary RAM working profile. Firmware supports twenty stereo biquads;
 the [native macOS app](tools/macos-peq/README.md) limits editing to **10 bands**.
-All profiles are designed for **44.1 kHz**. Other playback rates bypass only the
-filters. The selected profile's preamp and AVRCP volume remain active at every rate.
+All profiles are designed for **44.1 kHz**. At **48 kHz**, the biquad filters are
+bypassed, but the selected profile's preamp is still applied to retain the same
+preamp attenuation as at 44.1 kHz and avoid a sudden volume jump. AVRCP volume
+also remains active. Other non-44.1 kHz playback rates behave the same way.
 
 ### macOS app
 
