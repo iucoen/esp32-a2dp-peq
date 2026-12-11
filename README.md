@@ -178,6 +178,10 @@ same coefficients. LP/HP use Butterworth Q irrespective of their stored Q.
 
 ### Audio path and coefficient format
 
+The PCM ringbuffer always stores four-byte stereo frames. The producer duplicates
+mono samples before enqueueing, so its capacity is 8192 samples per channel for
+both mono and stereo input. The writer reads aligned frames directly.
+
 ```
 16-bit PCM -> combined preamp/volume gain -> signed 32-bit PCM
            -> Q2.30 biquads -> restore Q1.31 -> truncate to 24 bits -> S/PDIF
