@@ -2,11 +2,20 @@
 #include <stdatomic.h>
 #include <string.h>
 
+/* Opt in with -DAUDIO_DSP_USE_SIMD=1 on targets with useful integer SIMD. */
+#ifndef AUDIO_DSP_USE_SIMD
+#define AUDIO_DSP_USE_SIMD 0
+#endif
+#if AUDIO_DSP_USE_SIMD != 0 && AUDIO_DSP_USE_SIMD != 1
+#error "AUDIO_DSP_USE_SIMD must be 0 or 1"
+#endif
+
 /* Private Q2.30 histories; input/output remain Q1.31. */
-typedef struct { int32_t x1, x2, y1, y2; } peq_state_t;
+/* Keep left/right adjacent for each history so SIMD can load/store a pair. */
+typedef struct { int32_t x1[2], x2[2], y1[2], y2[2]; } peq_state_t;
 typedef struct {
     peq_config_t config;
-    peq_state_t state[2][PEQ_MAX_BANDS];
+    peq_state_t state[PEQ_MAX_BANDS];
     bool enabled;
 } peq_t;
 
@@ -14,6 +23,11 @@ static void peq_configure(peq_t *eq, const peq_config_t *config, bool enabled)
 {
     memset(eq->state, 0, sizeof(eq->state));
     eq->config = *config;
+    /* Wire/storage use subtraction; only the writer's private copy is negated. */
+    for (unsigned i = 0; i < config->bands; ++i) {
+        eq->config.coeff[i].a1 = -config->coeff[i].a1;
+        eq->config.coeff[i].a2 = -config->coeff[i].a2;
+    }
     eq->enabled = enabled;
 }
 
@@ -22,36 +36,71 @@ static uint16_t peq_combined_gain(uint16_t preamp, uint16_t volume)
     return ((uint32_t)preamp * volume + 32768u) >> 16;
 }
 
-static int32_t section(int32_t x, const peq_coeff_t *c, peq_state_t *s)
+#if AUDIO_DSP_USE_SIMD
+#define DSP_LANES 2
+#else
+#define DSP_LANES 1
+#endif
+
+/* One lane lowers to scalar operations; two lanes process left/right together. */
+typedef int16_t dsp_pcm_t __attribute__((vector_size(DSP_LANES * sizeof(int16_t))));
+typedef int32_t dsp_sample_t __attribute__((vector_size(DSP_LANES * sizeof(int32_t))));
+typedef uint32_t dsp_unsigned_t __attribute__((vector_size(DSP_LANES * sizeof(uint32_t))));
+typedef int64_t dsp_wide_t __attribute__((vector_size(DSP_LANES * sizeof(int64_t))));
+typedef uint64_t dsp_acc_t __attribute__((vector_size(DSP_LANES * sizeof(uint64_t))));
+
+static inline dsp_sample_t load_history(const int32_t *values)
 {
-    /* Unsigned accumulation wraps safely; overflow cannot affect bits [61:30]. */
-    uint64_t acc = (uint64_t)((int64_t)c->b0 * x)
-                 + (uint64_t)((int64_t)c->b1 * s->x1)
-                 + (uint64_t)((int64_t)c->b2 * s->x2)
-                 - (uint64_t)((int64_t)c->a1 * s->y1)
-                 - (uint64_t)((int64_t)c->a2 * s->y2);
-    /* Client-provided preamp must leave headroom; narrowing does not saturate. */
-    int32_t result = (int32_t)(acc >> 30);
-    s->x2 = s->x1;
-    s->x1 = x;
-    s->y2 = s->y1;
-    s->y1 = result;
-    return result;
+    dsp_sample_t sample;
+    __builtin_memcpy(&sample, values, sizeof(sample));
+    return sample;
 }
 
-static int32_t peq_process(peq_t *eq, unsigned channel, int16_t input, uint16_t gain)
+static inline dsp_acc_t multiply(int32_t coefficient, dsp_sample_t sample)
 {
-    int32_t sample = (int32_t)input * gain;
-    if (eq->enabled && eq->config.bands) {
-        /* Q1.31 -> Q2.30 gives the cascade 6 dB of intermediate headroom. */
-        sample >>= 1;
-        for (unsigned i = 0; i < eq->config.bands; ++i) {
-            sample = section(sample, &eq->config.coeff[i], &eq->state[channel][i]);
+#if AUDIO_DSP_USE_SIMD
+    /* Broadcast before widening so Clang selects a widening vector multiply. */
+    dsp_sample_t coefficients = {coefficient, coefficient};
+    return (dsp_acc_t)(__builtin_convertvector(coefficients, dsp_wide_t) *
+                       __builtin_convertvector(sample, dsp_wide_t));
+#else
+    return (dsp_acc_t){(uint64_t)((int64_t)coefficient * sample[0])};
+#endif
+}
+
+static void peq_process_stereo(peq_t *eq, const int16_t input[2], uint16_t gain,
+                               int32_t output[2])
+{
+    for (unsigned channel = 0; channel < 2; channel += DSP_LANES) {
+        dsp_pcm_t pcm;
+        __builtin_memcpy(&pcm, input + channel, sizeof(pcm));
+        dsp_sample_t sample = __builtin_convertvector(pcm, dsp_sample_t) * (int32_t)gain;
+        if (eq->enabled && eq->config.bands) {
+            /* Q1.31 -> Q2.30 leaves 6 dB of intermediate headroom. */
+            sample >>= 1;
+            for (unsigned i = 0; i < eq->config.bands; ++i) {
+                const peq_coeff_t *c = &eq->config.coeff[i];
+                peq_state_t *s = &eq->state[i];
+                dsp_sample_t x1 = load_history(s->x1 + channel);
+                dsp_sample_t y1 = load_history(s->y1 + channel);
+                /* Unsigned accumulation wraps safely; retain bits [61:30]. */
+                dsp_acc_t acc = multiply(c->b0, sample)
+                              + multiply(c->b1, x1)
+                              + multiply(c->b2, load_history(s->x2 + channel))
+                              + multiply(c->a1, y1)
+                              + multiply(c->a2, load_history(s->y2 + channel));
+                dsp_sample_t result = __builtin_convertvector(acc >> 30, dsp_sample_t);
+                __builtin_memcpy(s->x2 + channel, &x1, sizeof(x1));
+                __builtin_memcpy(s->x1 + channel, &sample, sizeof(sample));
+                __builtin_memcpy(s->y2 + channel, &y1, sizeof(y1));
+                __builtin_memcpy(s->y1 + channel, &result, sizeof(result));
+                sample = result;
+            }
+            /* Restore Q1.31 without saturation. */
+            sample = (dsp_sample_t)((dsp_unsigned_t)sample << 1);
         }
-        /* Restore Q1.31. Unsigned shift preserves our non-saturating narrowing. */
-        sample = (int32_t)((uint32_t)sample << 1);
+        __builtin_memcpy(output + channel, &sample, sizeof(sample));
     }
-    return sample;
 }
 
 /* 40 dB curve, gain / 65536; near-unity maximum fits in uint16_t. */
@@ -224,8 +273,7 @@ void audio_eq_set_volume(uint16_t volume)
 
 void audio_eq_process(const int16_t input[2], int32_t output[2])
 {
-    output[0] = peq_process(&s_dsp.eq, 0, input[0], s_dsp.gain);
-    output[1] = peq_process(&s_dsp.eq, 1, input[1], s_dsp.gain);
+    peq_process_stereo(&s_dsp.eq, input, s_dsp.gain, output);
 }
 
 static uint8_t save(void)
@@ -403,6 +451,7 @@ static uint8_t coefficients(const uint8_t *data, size_t len)
         uint32_t raw = get32(data + i * 4);
         memcpy(&value[i], &raw, sizeof(raw));
     }
+    if (value[3] == INT32_MIN || value[4] == INT32_MIN) return EQ_OUT_OF_RANGE;
     profile_t *ram = s_uploading ? &s_upload : &s_ram;
     ram->coeff[s_stage_slot] = (peq_coeff_t){value[0], value[1], value[2], value[3], value[4]};
     memcpy(ram->params[s_stage_slot], s_band_params, 7);
@@ -421,6 +470,10 @@ void audio_eq_init(const audio_eq_storage_t *storage, void *context)
     bool valid = size == (int)sizeof(s_store) && s_store.magic == STORE_MAGIC;
     for (unsigned i = 0; valid && i < PROFILE_COUNT; ++i)
         valid = s_store.profile[i].bands <= PEQ_MAX_BANDS && s_store.profile[i].name[NAME_BYTES - 1] == 0;
+    for (unsigned i = 0; valid && i < PROFILE_COUNT; ++i)
+        for (unsigned j = 0; valid && j < s_store.profile[i].bands; ++j)
+            valid = s_store.profile[i].coeff[j].a1 != INT32_MIN &&
+                    s_store.profile[i].coeff[j].a2 != INT32_MIN;
     if (!valid) {
         memset(&s_store, 0, sizeof(s_store));
         s_store.magic = STORE_MAGIC;

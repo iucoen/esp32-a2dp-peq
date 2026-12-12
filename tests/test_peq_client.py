@@ -39,6 +39,17 @@ class WireFormat(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("invalid choice", result.stderr)
 
+    def test_rejects_unnegatable_feedback(self):
+        for index in (3, 4):
+            band = [1 << 30, 0, 0, 0, 0]
+            band[index] = -(1 << 31)
+            with self.assertRaisesRegex(ValueError, "feedback"):
+                peq.encode_profile(dict(name="Raw", bands=[band]), 0)
+            band[index] += 1
+            peq.encode_profile(dict(name="Raw", bands=[band]), 0)
+        # Feedforward coefficients do not need negation.
+        peq.encode_profile(dict(name="Raw", bands=[[-(1 << 31),0,0,0,0]]), 0)
+
     def test_identity_upload_and_readback(self):
         profile = dict(name="Identity", preamp=32768, bands=[[1 << 30, 0, 0, 0, 0]])
         begin, bands = peq.encode_profile(profile, 2)

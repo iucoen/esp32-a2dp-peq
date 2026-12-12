@@ -338,7 +338,7 @@ BLE supports one connection without pairing. No FIR upload is implemented.
 
 ### Shared DSP component
 
-`components/audio_dsp/audio_dsp.c` and `audio_dsp.h` contain the portable scalar
+`components/audio_dsp/audio_dsp.c` and `audio_dsp.h` contain the portable fixed-point
 DSP, volume curve, profile manager, persistence format, and protocol commands.
 They compile as standard C on Linux or as an ESP-IDF component. BLE, NVS, and
 cross-core locking stay in the ESP32 adapter `audio_eq.c`. Storage callbacks
@@ -348,8 +348,21 @@ At block boundaries, the audio writer calls `audio_eq_prepare(rate)` and updates
 volume with `audio_eq_set_volume(linear_volume)`. Each sample is processed with
 `audio_eq_process(input, output)` with `const int16_t input[2]` and
 `int32_t output[2]` in left/right order to obtain stereo Q1.31 output. The
-frame interface permits SIMD internally; the current implementation runs the
-scalar cascade separately for left and right.
+frame interface supports either implementation: by default the scalar cascade
+runs separately for left and right. Compile with `-DAUDIO_DSP_USE_SIMD=1` to
+process both channels together using compiler integer vector types. Both modes
+use the same cascade loop: scalar mode has one lane and runs twice, while SIMD
+mode has two lanes and runs once.
+The SIMD path uses signed 32x32-to-64 products, unsigned wrapping accumulation,
+and the same shifts/narrowing as scalar; no saturation or reduced precision.
+Feedback coefficients are negated only when copying into the private active DSP
+configuration, so the cascade adds all five products. Uploads, readback, and
+stored profiles retain the original subtractive a1/a2 convention. Exactly -2.0
+is rejected for a1/a2 because its negation does not fit Q2.30.
+The sample rate, bypass, preamp, and volume behavior are identical. This flag
+is off by default so ESP32 retains its tested scalar implementation. On 32-bit
+Arm, enable NEON in the compiler target too (for example `-mcpu=cortex-a7`
+and `-mfpu=neon`); AArch64 has 64-bit general-purpose registers as well as NEON.
 One private static DSP instance is shared by these calls on each platform.
 There are no handles, instance allocation, or create/destroy calls.
 
