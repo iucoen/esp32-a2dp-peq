@@ -232,12 +232,15 @@ static bool spdif_write_pcm_impl(const pcm_frame_t *data, size_t frames)
     size_t n = 0;
     uint32_t compute_start = esp_cpu_get_cycle_count();
     for (size_t i = 0; i < frames; ++i) {
-        if (n == 0) audio_eq_prepare(s_encoder_rate);
-        uint16_t gain = audio_eq_gain(atomic_load_explicit(&s_gain, memory_order_relaxed));
-        int32_t left = audio_eq_process(0, data[i].left, gain);
-        int32_t right = audio_eq_process(1, data[i].right, gain);
+        if (n == 0) {
+            audio_eq_prepare(s_encoder_rate);
+            audio_eq_set_volume(atomic_load_explicit(&s_gain, memory_order_relaxed));
+        }
+        const int16_t input[2] = {data[i].left, data[i].right};
+        int32_t output[2];
+        audio_eq_process(input, output);
         /* EQ output remains signed 32-bit PCM until S/PDIF truncation. */
-        spdif_frame(out + 4 * n++, left, right);
+        spdif_frame(out + 4 * n++, output[0], output[1]);
         if (n == SPDIF_CHUNK_FRAMES) {
             record_compute(n, esp_cpu_get_cycle_count() - compute_start);
             if (!spdif_send(out, sizeof(out))) return false;

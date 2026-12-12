@@ -336,6 +336,23 @@ supports ATT long reads. Updating RAM refreshes its coefficient snapshot.
 Paused playback may leave a generation pending until the next audio block.
 BLE supports one connection without pairing. No FIR upload is implemented.
 
+### Shared DSP component
+
+`components/audio_dsp/audio_dsp.c` and `audio_dsp.h` contain the portable scalar
+DSP, volume curve, profile manager, persistence format, and protocol commands.
+They compile as standard C on Linux or as an ESP-IDF component. BLE, NVS, and
+cross-core locking stay in the ESP32 adapter `audio_eq.c`. Storage callbacks
+load/save the unchanged PEQ3 blob; paired lock callbacks protect configuration
+publication between the Bluetooth and audio cores. No locks run per sample.
+At block boundaries, the audio writer calls `audio_eq_prepare(rate)` and updates
+volume with `audio_eq_set_volume(linear_volume)`. Each sample is processed with
+`audio_eq_process(input, output)` with `const int16_t input[2]` and
+`int32_t output[2]` in left/right order to obtain stereo Q1.31 output. The
+frame interface permits SIMD internally; the current implementation runs the
+scalar cascade separately for left and right.
+One private static DSP instance is shared by these calls on each platform.
+There are no handles, instance allocation, or create/destroy calls.
+
 ### Build and checks
 
 Use `idf.py reconfigure build` and `idf.py flash` to build/flash the firmware and
@@ -344,13 +361,13 @@ partition; NVS and application offsets are unchanged.
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
-  -Icomponents/a2dp_utils/a2dp_sink_int_codec_utils \
-  components/a2dp_utils/a2dp_sink_int_codec_utils/peq.c tests/peq_test.c \
+  -Icomponents/audio_dsp \
+  tests/peq_test.c \
   -o /tmp/peq-test
 /tmp/peq-test
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
-  -Itests -Icomponents/a2dp_utils/a2dp_sink_int_codec_utils \
-  tests/audio_eq_control_test.c components/a2dp_utils/a2dp_sink_int_codec_utils/peq.c \
+  -Itests -Icomponents/audio_dsp \
+  tests/audio_eq_control_test.c \
   -o /tmp/peq-control-test
 /tmp/peq-control-test
 python3 -B tests/test_peq_client.py

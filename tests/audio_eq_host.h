@@ -1,29 +1,38 @@
 #pragma once
-#include "peq.h"
-#include <stddef.h>
-#include <stdint.h>
-#include <stdbool.h>
+/* In-memory persistence adapter for the portable protocol tests. */
+#include "audio_dsp.h"
+#include <assert.h>
 #include <string.h>
-typedef int esp_err_t;
-typedef int esp_gatt_status_t;
-typedef int nvs_handle_t;
-typedef int portMUX_TYPE;
-#define ESP_OK 0
-#define ESP_GATT_OK 0
-#define ESP_GATT_INVALID_ATTR_LEN 1
-#define ESP_GATT_OUT_OF_RANGE 2
-#define ESP_GATT_ERR_UNLIKELY 3
-#define ESP_GATT_REQ_NOT_SUPPORTED 4
-#define portMUX_INITIALIZER_UNLOCKED 0
-#define portENTER_CRITICAL(x) ((void)(x))
-#define portEXIT_CRITICAL(x) ((void)(x))
-#define ESP_LOGE(tag, ...) ((void)(tag))
-#define ESP_LOGI(tag, ...) ((void)(tag))
-static unsigned flash_writes;
+#define ESP_GATT_OK EQ_OK
+#define ESP_GATT_INVALID_ATTR_LEN EQ_INVALID_LENGTH
+#define ESP_GATT_OUT_OF_RANGE EQ_OUT_OF_RANGE
+#define ESP_GATT_ERR_UNLIKELY EQ_UNLIKELY_ERROR
+static unsigned flash_writes, lock_depth, lock_count;
 static bool flash_failure;
-static int nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, size_t length) {
-    (void)handle; (void)key; (void)value; (void)length;
-    ++flash_writes;
-    return flash_failure ? -1 : ESP_OK;
+static uint8_t saved_profiles[4488];
+static size_t saved_size;
+static int mock_load(void *context, void *data, size_t capacity) {
+    (void)context;
+    assert(!lock_depth);
+    if (!saved_size) return 0;
+    if (capacity < saved_size) return -1;
+    memcpy(data, saved_profiles, saved_size);
+    return (int)saved_size;
 }
-static int nvs_commit(nvs_handle_t handle) { (void)handle; return flash_failure ? -1 : ESP_OK; }
+static int mock_save(void *context, const void *data, size_t size) {
+    (void)context;
+    assert(!lock_depth && size == sizeof(saved_profiles));
+    ++flash_writes;
+    if (flash_failure) return -1;
+    memcpy(saved_profiles, data, size); saved_size = size;
+    return 0;
+}
+static void mock_lock(void *context) { (void)context; assert(!lock_depth++); ++lock_count; }
+static void mock_unlock(void *context) { (void)context; assert(lock_depth-- == 1); }
+static const audio_eq_storage_t mock_storage = {
+    .load = mock_load, .save = mock_save, .lock = mock_lock, .unlock = mock_unlock,
+};
+/* Inspect prepared gain without modifying the filter history. */
+static uint16_t audio_eq_gain(uint16_t volume) {
+    return s_dsp.profile_active ? peq_combined_gain(s_dsp.eq.config.preamp, volume) : volume;
+}

@@ -105,9 +105,8 @@ make -C tools/macos-peq test
 python3 -B tests/test_macos_peq.py
 python3 -B tests/test_peq_client.py
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
-  -Itests -Icomponents/a2dp_utils/a2dp_sink_int_codec_utils \
-  tests/audio_eq_control_test.c \
-  components/a2dp_utils/a2dp_sink_int_codec_utils/peq.c -o /tmp/peq-control-test
+  -Itests -Icomponents/audio_dsp \
+  tests/audio_eq_control_test.c -o /tmp/peq-control-test
 /tmp/peq-control-test
 ```
 

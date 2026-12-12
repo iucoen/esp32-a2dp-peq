@@ -1,7 +1,13 @@
-#define AUDIO_EQ_HOST_TEST
-#include "../components/a2dp_utils/a2dp_sink_int_codec_utils/audio_eq.c"
+#include "../components/audio_dsp/audio_dsp.c"
+#include "audio_eq_host.h"
 #include <assert.h>
 #include <stdio.h>
+
+static int32_t process_left(int16_t input) {
+    int32_t output[2];
+    audio_eq_process((const int16_t[2]){input,0}, output);
+    return output[0];
+}
 
 static int cmd(const uint8_t *data, size_t len) { return control(data, len); }
 #define CMD(...) cmd((const uint8_t[]){__VA_ARGS__}, sizeof((uint8_t[]){__VA_ARGS__}))
@@ -59,7 +65,7 @@ static void atomic_upload(void) {
     assert(audio_eq_gain(65535) == 32768); /* Writer applies at next boundary. */
     audio_eq_prepare(44100);
     assert(audio_eq_gain(65535) == 16384);
-    assert(audio_eq_process(0, 10000, audio_eq_gain(65535)) == 163840000);
+    assert(process_left(10000) == 163840000);
     assert(flash_writes == writes);
 
     /* Transactions also support a zero-band, preamp-only replacement. */
@@ -67,9 +73,10 @@ static void atomic_upload(void) {
     assert(CMD(2,0,0,128,'P') == ESP_GATT_OK);
     assert(CMD(12) == ESP_GATT_OK);
     audio_eq_prepare(48000);
-    assert(!s_dsp.enabled && audio_eq_gain(65535) == 32768);
+    assert(!s_dsp.eq.enabled && audio_eq_gain(65535) == 32768);
 }
 int main(void) {
+    audio_eq_init(&mock_storage, NULL);
     memset(&s_store, 0, sizeof(s_store));
     s_store.magic = STORE_MAGIC; s_store.active = NO_PROFILE; s_active = NO_PROFILE;
     assert(CMD(5,254) == ESP_GATT_OUT_OF_RANGE);
@@ -90,19 +97,19 @@ int main(void) {
     uint8_t extra[20] = {0};
     assert(coefficients(extra,20) == ESP_GATT_OUT_OF_RANGE);
     assert(CMD(3,0,232,3,0,1,0,0,130) == ESP_GATT_OK);
-    s_dsp.state[0][0].y1 = 123; s_dsp.state[1][1].x2 = 456;
+    s_dsp.eq.state[0][0].y1 = 123; s_dsp.eq.state[1][1].x2 = 456;
     send_coefficient(1<<29);
-    assert(s_dsp.config.coeff[0].b0 == 1<<30); /* Writer has not reached boundary. */
+    assert(s_dsp.eq.config.coeff[0].b0 == 1<<30); /* Writer has not reached boundary. */
     assert(s_ram.coeff[0].b0 == 1<<29 && s_ram.params[0][6] == 130);
     assert(s_ram.coeff[1].b0 == 1<<30); /* Other band preserved. */
     audio_eq_prepare(44100);
-    assert(s_dsp.config.coeff[0].b0 == 1<<29);
+    assert(s_dsp.eq.config.coeff[0].b0 == 1<<29);
     peq_state_t zero[2][PEQ_MAX_BANDS] = {0};
-    assert(!memcmp(s_dsp.state, zero, sizeof(zero))); /* Both channels reset. */
+    assert(!memcmp(s_dsp.eq.state, zero, sizeof(zero))); /* Both channels reset. */
     audio_eq_prepare(48000);
-    assert(!s_dsp.enabled && audio_eq_gain(65535) == 32768);
+    assert(!s_dsp.eq.enabled && audio_eq_gain(65535) == 32768);
     audio_eq_prepare(44100);
-    assert(s_dsp.enabled && audio_eq_gain(65535) == 32768);
+    assert(s_dsp.eq.enabled && audio_eq_gain(65535) == 32768);
     assert(flash_writes == 0); /* Load, configure, band update, select, cancel: RAM only. */
     assert(CMD(4,2) == ESP_GATT_OK);
     assert(flash_writes == 1 && s_store.active == 2 && s_active == RAM_PROFILE);
@@ -128,5 +135,22 @@ int main(void) {
     assert(CMD(4,8) == ESP_GATT_OUT_OF_RANGE);
     assert(CMD(10,2) == ESP_GATT_OK && !s_store.profile[2].enabled);
     atomic_upload();
+    /* A simulated reboot restores the committed profile, never a RAM preview. */
+    assert(CMD(4,3) == EQ_OK);
+    audio_eq_init(&mock_storage, NULL);
+    assert(s_active == 3 && !s_ram.enabled && !s_staging && !s_uploading);
+    audio_eq_prepare(48000);
+    unsigned locks = lock_count;
+    assert(process_left(-10000) == -327680000);
+    assert(lock_count == locks && !lock_depth);
+    uint8_t status[20]; audio_eq_status(status);
+    assert(status[0] == 4 && status[1] == 8 && status[2] == 20 && status[3] == 3);
+    assert(status[7] & (1u << 3));
+    saved_profiles[0] ^= 1; /* Incompatible storage safely boots in bypass. */
+    audio_eq_init(&mock_storage, NULL);
+    audio_eq_prepare(44100);
+    assert(s_active == NO_PROFILE);
+    assert(process_left(-10000) == -655350000);
+    assert(!lock_depth);
     puts("RAM editing, per-band atomic apply, state reset, no-flash selection, commit/readback, and failure tests passed");
 }

@@ -1,4 +1,4 @@
-#include "peq.h"
+#include "../components/audio_dsp/audio_dsp.c"
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>

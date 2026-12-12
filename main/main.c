@@ -579,33 +579,13 @@ static void bt_app_a2d_audio_data_cb(esp_a2d_conn_hdl_t conn_hdl, esp_a2d_audio_
     }
 }
 
-/* 40 dB curve, gain / 65536; near-unity maximum fits in uint16_t. */
-static const uint16_t s_volume_gain[128] = {
-    0, 1165, 1326, 1479, 1628, 1776, 1924, 2072,
-    2222, 2374, 2528, 2684, 2844, 3006, 3171, 3339,
-    3510, 3685, 3864, 4046, 4232, 4422, 4616, 4814,
-    5016, 5222, 5433, 5648, 5867, 6092, 6320, 6554,
-    6792, 7035, 7283, 7536, 7794, 8058, 8326, 8600,
-    8880, 9165, 9455, 9752, 10054, 10362, 10676, 10996,
-    11322, 11654, 11993, 12338, 12689, 13047, 13412, 13783,
-    14162, 14547, 14939, 15339, 15745, 16159, 16581, 17010,
-    17446, 17890, 18343, 18803, 19271, 19747, 20231, 20724,
-    21226, 21736, 22254, 22782, 23318, 23863, 24418, 24982,
-    25555, 26137, 26730, 27332, 27943, 28565, 29197, 29840,
-    30492, 31155, 31829, 32513, 33209, 33915, 34633, 35362,
-    36102, 36854, 37617, 38393, 39180, 39979, 40791, 41616,
-    42452, 43302, 44164, 45040, 45929, 46831, 47746, 48675,
-    49618, 50575, 51546, 52532, 53532, 54546, 55576, 56620,
-    57680, 58755, 59845, 60951, 62073, 63211, 64365, 65535,
-};
-
 static uint8_t s_volume = 127;
 
 static void bt_app_avrc_tg_cb(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t *param)
 {
     if (event == ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT) {
         s_volume = param->set_abs_vol.volume & 0x7f;
-        uint16_t gain = s_volume_gain[s_volume];
+        uint16_t gain = volume_gain(s_volume);
 #if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S)
         audio_sink_srv_set_gain(gain);
 #endif
@@ -662,7 +642,7 @@ void app_main(void)
     s_a2dp_raw_mux = xSemaphoreCreateMutex();
     assert(s_a2dp_raw_mux != NULL);
     ESP_ERROR_CHECK(bredr_app_common_init());
-    ESP_ERROR_CHECK(audio_eq_init(local_device_name));
+    ESP_ERROR_CHECK(audio_eq_ble_init(local_device_name));
 
     bt_app_task_start_up();
     /* bluetooth device name, connection mode and profile set up */
