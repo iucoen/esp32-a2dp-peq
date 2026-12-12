@@ -60,6 +60,8 @@ def encode_profile(profile, slot):
             raise ValueError("each section must have b0,b1,b2,a1,a2")
         if any(type(c) is not int or not -(1 << 31) <= c < (1 << 31) for c in band):
             raise ValueError("coefficients must be signed 32-bit Q2.30 integers")
+        if band[3] == -(1 << 31) or band[4] == -(1 << 31):
+            raise ValueError("feedback coefficients a1/a2 must be greater than -2.0")
         sections.append(struct.pack("<5i", *band))
     # Unknown metadata is all-zero for raw coefficient-only profiles.
     parameters = profile.get("parameters", [[0] * 7 for _ in bands])

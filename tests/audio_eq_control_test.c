@@ -75,6 +75,51 @@ static void atomic_upload(void) {
     audio_eq_prepare(48000);
     assert(!s_dsp.eq.enabled && audio_eq_gain(65535) == 32768);
 }
+static void feedback_copy_and_validation(void) {
+    audio_eq_init(&mock_storage, NULL);
+    assert(CMD(1,255) == EQ_OK);
+    assert(CMD(2,1,255,255,'S') == EQ_OK);
+    assert(CMD(3,0,0,0,0,0,0,0,0) == EQ_OK);
+    uint8_t wire[20] = {0};
+    put32(wire, 1u << 30);
+    put32(wire + 12, (uint32_t)INT32_MIN);
+    uint32_t generation = atomic_load(&s_generation);
+    assert(audio_eq_coefficients(wire,20) == EQ_OUT_OF_RANGE);
+    assert(s_staging && s_ram.coeff[0].a1 == 0);
+    assert(atomic_load(&s_generation) == generation);
+    put32(wire + 12, (uint32_t)(-(1 << 29)));
+    put32(wire + 16, (uint32_t)INT32_MIN);
+    assert(audio_eq_coefficients(wire,20) == EQ_OUT_OF_RANGE);
+    put32(wire + 16, 1u << 28);
+    put32(wire, (uint32_t)INT32_MIN);
+    assert(audio_eq_coefficients(wire,20) == EQ_OK); /* b0 is not negated. */
+    assert(s_ram.coeff[0].b0 == INT32_MIN);
+    assert(CMD(3,0,0,0,0,0,0,0,0) == EQ_OK);
+    put32(wire, 1u << 30);
+    assert(audio_eq_coefficients(wire,20) == EQ_OK);
+    assert(CMD(5,254) == EQ_OK);
+    for (unsigned i = 0; i < 3; ++i) {
+        audio_eq_prepare(i == 1 ? 48000 : 44100);
+        assert(s_ram.coeff[0].a1 == -(1 << 29) && s_ram.coeff[0].a2 == 1 << 28);
+        assert(s_dsp.eq.config.coeff[0].a1 == 1 << 29);
+        assert(s_dsp.eq.config.coeff[0].a2 == -(1 << 28));
+    }
+    assert(CMD(7,254) == EQ_OK);
+    assert(get32(s_view + 32) == (uint32_t)(-(1 << 29)));
+    assert(get32(s_view + 36) == 1u << 28);
+    assert(CMD(4,0) == EQ_OK);
+    audio_eq_init(&mock_storage, NULL);
+    audio_eq_prepare(44100);
+    assert(s_store.profile[0].coeff[0].a1 == -(1 << 29));
+    assert(s_dsp.eq.config.coeff[0].a1 == 1 << 29);
+    /* Old raw blobs with unnegatable feedback also boot safely in bypass. */
+    s_store.profile[0].coeff[0].a2 = INT32_MIN;
+    memcpy(saved_profiles, &s_store, sizeof(s_store));
+    audio_eq_init(&mock_storage, NULL);
+    audio_eq_prepare(44100);
+    assert(s_active == NO_PROFILE && !s_dsp.eq.enabled);
+}
+
 int main(void) {
     audio_eq_init(&mock_storage, NULL);
     memset(&s_store, 0, sizeof(s_store));
@@ -97,14 +142,14 @@ int main(void) {
     uint8_t extra[20] = {0};
     assert(coefficients(extra,20) == ESP_GATT_OUT_OF_RANGE);
     assert(CMD(3,0,232,3,0,1,0,0,130) == ESP_GATT_OK);
-    s_dsp.eq.state[0][0].y1 = 123; s_dsp.eq.state[1][1].x2 = 456;
+    s_dsp.eq.state[0].y1[0] = 123; s_dsp.eq.state[1].x2[1] = 456;
     send_coefficient(1<<29);
     assert(s_dsp.eq.config.coeff[0].b0 == 1<<30); /* Writer has not reached boundary. */
     assert(s_ram.coeff[0].b0 == 1<<29 && s_ram.params[0][6] == 130);
     assert(s_ram.coeff[1].b0 == 1<<30); /* Other band preserved. */
     audio_eq_prepare(44100);
     assert(s_dsp.eq.config.coeff[0].b0 == 1<<29);
-    peq_state_t zero[2][PEQ_MAX_BANDS] = {0};
+    peq_state_t zero[PEQ_MAX_BANDS] = {0};
     assert(!memcmp(s_dsp.eq.state, zero, sizeof(zero))); /* Both channels reset. */
     audio_eq_prepare(48000);
     assert(!s_dsp.eq.enabled && audio_eq_gain(65535) == 32768);
@@ -152,5 +197,6 @@ int main(void) {
     assert(s_active == NO_PROFILE);
     assert(process_left(-10000) == -655350000);
     assert(!lock_depth);
+    feedback_copy_and_validation();
     puts("RAM editing, per-band atomic apply, state reset, no-flash selection, commit/readback, and failure tests passed");
 }

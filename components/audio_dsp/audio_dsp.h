@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* Compile audio_dsp.c with AUDIO_DSP_USE_SIMD=1 for integer vector processing.
+ * Default 0 keeps scalar processing. The public API and storage are unchanged. */
 #define PEQ_MAX_BANDS 20
 
 /* a0 = 1; feedback coefficients are subtracted. All coefficients are Q2.30. */
