@@ -227,13 +227,13 @@ static bool spdif_write_pcm_impl(const pcm_frame_t *data, size_t frames)
     if (s_encoder_rate != s_i2s_cb.sample_rate) {
         s_encoder_rate = s_i2s_cb.sample_rate;
         s_block_frame = 0;
-        audio_eq_reset();
+        audio_eq_profiles_reset();
     }
     size_t n = 0;
     uint32_t compute_start = esp_cpu_get_cycle_count();
     for (size_t i = 0; i < frames; ++i) {
         if (n == 0) {
-            audio_eq_prepare(s_encoder_rate);
+            audio_eq_profiles_prepare(s_encoder_rate);
             audio_eq_set_volume(atomic_load_explicit(&s_gain, memory_order_relaxed));
         }
         const int16_t input[2] = {data[i].left, data[i].right};

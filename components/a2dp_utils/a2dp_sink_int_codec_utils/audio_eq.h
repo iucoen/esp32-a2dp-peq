@@ -1,6 +1,6 @@
 #pragma once
 #include "esp_err.h"
-#include "audio_dsp.h"
+#include "audio_dsp_profiles.h"
 
 /* Initialize the ESP32 NVS/BLE adapter after Bluetooth and NVS. */
 esp_err_t audio_eq_ble_init(const char *device_name);

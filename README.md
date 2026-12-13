@@ -338,13 +338,11 @@ BLE supports one connection without pairing. No FIR upload is implemented.
 
 ### Shared DSP component
 
-`components/audio_dsp/audio_dsp.c` and `audio_dsp.h` contain the portable fixed-point
-DSP, volume curve, profile manager, persistence format, and protocol commands.
-They compile as standard C on Linux or as an ESP-IDF component. BLE, NVS, and
-cross-core locking stay in the ESP32 adapter `audio_eq.c`. Storage callbacks
-load/save the unchanged PEQ3 blob; paired lock callbacks protect configuration
-publication between the Bluetooth and audio cores. No locks run per sample.
-At block boundaries, the audio writer calls `audio_eq_prepare(rate)` and updates
+The fixed-point engine and volume curve live in `components/audio_dsp/audio_dsp.c`.
+`audio_dsp_profiles.c` handles profile storage, publication, and BLE protocol
+commands. The ESP32 adapter supplies NVS and cross-core locking callbacks.
+The playback engine installs new settings with `audio_eq_apply_config()`.
+At block boundaries, the audio writer calls `audio_eq_profiles_prepare(rate)` and updates
 volume with `audio_eq_set_volume(linear_volume)`. Each sample is processed with
 `audio_eq_process(input, output)` with `const int16_t input[2]` and
 `int32_t output[2]` in left/right order to obtain stereo Q1.31 output. The

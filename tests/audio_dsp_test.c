@@ -1,4 +1,5 @@
 #include "../components/audio_dsp/audio_dsp.c"
+#include "../components/audio_dsp/audio_dsp_profiles.c"
 #include "peq_reference.h"
 #include <assert.h>
 #include <stdio.h>
@@ -26,7 +27,7 @@ static void setup(const peq_config_t *cfg, bool filters, unsigned rate)
         assert(CMD(5,254) == EQ_OK);
     }
     assert(CMD(6,filters) == EQ_OK);
-    audio_eq_prepare(rate);
+    audio_eq_profiles_prepare(rate);
 }
 
 static void compare(bool active, bool filters, unsigned rate)
@@ -127,11 +128,11 @@ int main(void)
     setup(&cfg, true, 44100);
     audio_eq_set_volume(40000);
     assert(CMD(2,1,20000 & 255,20000 >> 8) == EQ_OK);
-    audio_eq_prepare(48000);
+    audio_eq_profiles_prepare(48000);
     audio_eq_process((const int16_t[2]){12345,0}, output);
     assert(output[0] == 12345 * peq_combined_gain(20000,40000));
     assert(CMD(5,255) == EQ_OK);
-    audio_eq_prepare(48000);
+    audio_eq_profiles_prepare(48000);
     audio_eq_process((const int16_t[2]){12345,0}, output);
     assert(output[0] == 12345 * 40000);
 

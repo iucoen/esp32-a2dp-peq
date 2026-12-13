@@ -1,4 +1,5 @@
 #include "../components/audio_dsp/audio_dsp.c"
+#include "../components/audio_dsp/audio_dsp_profiles.c"
 #include "audio_eq_host.h"
 #include <assert.h>
 #include <stdio.h>
@@ -22,7 +23,7 @@ static void atomic_upload(void) {
     assert(CMD(3,0,0,0,0,0,0,0,0) == ESP_GATT_OK);
     send_coefficient(1 << 29);
     assert(CMD(5,254) == ESP_GATT_OK);
-    audio_eq_prepare(44100);
+    audio_eq_profiles_prepare(44100);
     profile_t previous = s_ram;
     uint32_t generation = atomic_load(&s_generation);
     unsigned writes = flash_writes;
@@ -31,7 +32,7 @@ static void atomic_upload(void) {
     assert(CMD(11) == ESP_GATT_OK);
     assert(CMD(11) == ESP_GATT_ERR_UNLIKELY);
     assert(CMD(1,255) == ESP_GATT_OK); /* Flat unity must not reach playback. */
-    audio_eq_prepare(44100);
+    audio_eq_profiles_prepare(44100);
     assert(audio_eq_gain(65535) == 32768);
     assert(CMD(2,2,0,64,'N','e','w') == ESP_GATT_OK);
     assert(CMD(3,0,0,0,0,0,0,0,0) == ESP_GATT_OK);
@@ -63,7 +64,7 @@ static void atomic_upload(void) {
     assert(!s_uploading && s_active == RAM_PROFILE);
     assert(s_ram.preamp == 16384 && !strcmp(s_ram.name, "New"));
     assert(audio_eq_gain(65535) == 32768); /* Writer applies at next boundary. */
-    audio_eq_prepare(44100);
+    audio_eq_profiles_prepare(44100);
     assert(audio_eq_gain(65535) == 16384);
     assert(process_left(10000) == 163840000);
     assert(flash_writes == writes);
@@ -72,7 +73,7 @@ static void atomic_upload(void) {
     assert(CMD(11) == ESP_GATT_OK);
     assert(CMD(2,0,0,128,'P') == ESP_GATT_OK);
     assert(CMD(12) == ESP_GATT_OK);
-    audio_eq_prepare(48000);
+    audio_eq_profiles_prepare(48000);
     assert(!s_dsp.eq.enabled && audio_eq_gain(65535) == 32768);
 }
 static void feedback_copy_and_validation(void) {
@@ -99,7 +100,7 @@ static void feedback_copy_and_validation(void) {
     assert(audio_eq_coefficients(wire,20) == EQ_OK);
     assert(CMD(5,254) == EQ_OK);
     for (unsigned i = 0; i < 3; ++i) {
-        audio_eq_prepare(i == 1 ? 48000 : 44100);
+        audio_eq_profiles_prepare(i == 1 ? 48000 : 44100);
         assert(s_ram.coeff[0].a1 == -(1 << 29) && s_ram.coeff[0].a2 == 1 << 28);
         assert(s_dsp.eq.config.coeff[0].a1 == 1 << 29);
         assert(s_dsp.eq.config.coeff[0].a2 == -(1 << 28));
@@ -109,14 +110,14 @@ static void feedback_copy_and_validation(void) {
     assert(get32(s_view + 36) == 1u << 28);
     assert(CMD(4,0) == EQ_OK);
     audio_eq_init(&mock_storage, NULL);
-    audio_eq_prepare(44100);
+    audio_eq_profiles_prepare(44100);
     assert(s_store.profile[0].coeff[0].a1 == -(1 << 29));
     assert(s_dsp.eq.config.coeff[0].a1 == 1 << 29);
     /* Old raw blobs with unnegatable feedback also boot safely in bypass. */
     s_store.profile[0].coeff[0].a2 = INT32_MIN;
     memcpy(saved_profiles, &s_store, sizeof(s_store));
     audio_eq_init(&mock_storage, NULL);
-    audio_eq_prepare(44100);
+    audio_eq_profiles_prepare(44100);
     assert(s_active == NO_PROFILE && !s_dsp.eq.enabled);
 }
 
@@ -132,7 +133,7 @@ int main(void) {
     assert(s_ram.bands == 2 && s_ram.coeff[0].b0 == 1<<30);
     assert(s_ram.params[0][6] == 2); /* Disabled PK metadata retained. */
     assert(CMD(5,254) == ESP_GATT_OK);
-    audio_eq_reset(); audio_eq_prepare(44100);
+    audio_eq_profiles_reset(); audio_eq_profiles_prepare(44100);
     assert(audio_eq_gain(65535) == 32768);
     /* Incomplete band update cannot alter the active profile or be committed. */
     assert(CMD(3,0,232,3,0,1,0,0,130) == ESP_GATT_OK);
@@ -147,13 +148,13 @@ int main(void) {
     assert(s_dsp.eq.config.coeff[0].b0 == 1<<30); /* Writer has not reached boundary. */
     assert(s_ram.coeff[0].b0 == 1<<29 && s_ram.params[0][6] == 130);
     assert(s_ram.coeff[1].b0 == 1<<30); /* Other band preserved. */
-    audio_eq_prepare(44100);
+    audio_eq_profiles_prepare(44100);
     assert(s_dsp.eq.config.coeff[0].b0 == 1<<29);
     peq_state_t zero[PEQ_MAX_BANDS] = {0};
     assert(!memcmp(s_dsp.eq.state, zero, sizeof(zero))); /* Both channels reset. */
-    audio_eq_prepare(48000);
+    audio_eq_profiles_prepare(48000);
     assert(!s_dsp.eq.enabled && audio_eq_gain(65535) == 32768);
-    audio_eq_prepare(44100);
+    audio_eq_profiles_prepare(44100);
     assert(s_dsp.eq.enabled && audio_eq_gain(65535) == 32768);
     assert(flash_writes == 0); /* Load, configure, band update, select, cancel: RAM only. */
     assert(CMD(4,2) == ESP_GATT_OK);
@@ -184,7 +185,7 @@ int main(void) {
     assert(CMD(4,3) == EQ_OK);
     audio_eq_init(&mock_storage, NULL);
     assert(s_active == 3 && !s_ram.enabled && !s_staging && !s_uploading);
-    audio_eq_prepare(48000);
+    audio_eq_profiles_prepare(48000);
     unsigned locks = lock_count;
     assert(process_left(-10000) == -327680000);
     assert(lock_count == locks && !lock_depth);
@@ -193,7 +194,7 @@ int main(void) {
     assert(status[7] & (1u << 3));
     saved_profiles[0] ^= 1; /* Incompatible storage safely boots in bypass. */
     audio_eq_init(&mock_storage, NULL);
-    audio_eq_prepare(44100);
+    audio_eq_profiles_prepare(44100);
     assert(s_active == NO_PROFILE);
     assert(process_left(-10000) == -655350000);
     assert(!lock_depth);
