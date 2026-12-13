@@ -1,0 +1,18 @@
+# Install as /etc/asound.conf, or merge into ~/.asoundrc.
+pcm.!default {
+    type plug
+    slave {
+        pcm "btpeq"
+        format S32_LE
+        channels 2
+        rate 44100
+    }
+}
+
+pcm.btpeq {
+    type btpeq
+    # Use ALSA's default hardware card/device, without recursing into default.
+    slave.pcm "hw"
+    # Optional if the DAC accepts only one format:
+    # slave_format "S24_LE"
+}

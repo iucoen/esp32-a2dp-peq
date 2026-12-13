@@ -28,3 +28,5 @@ void audio_eq_status(uint8_t status[20]);
  * Prepare applies the latest profile via audio_eq_apply_config(). */
 void audio_eq_profiles_reset(void);
 void audio_eq_profiles_prepare(uint32_t rate);
+/* Copy the published profile for a transport such as the ALSA live mapping. */
+uint32_t audio_eq_get_config(peq_config_t *config, bool *active, bool *filters);

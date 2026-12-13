@@ -25,3 +25,5 @@ void audio_eq_set_volume(uint16_t volume);
 /* One stereo frame: [left, right]. Signed 16-bit input -> signed Q1.31 output.
  * The stereo interface permits SIMD behind the same API. */
 void audio_eq_process(const int16_t input[2], int32_t output[2]);
+/* Stereo Q1.31 input/output. Apply only profile gain and filters. */
+void audio_eq_process_s32(const int32_t input[2], int32_t output[2]);

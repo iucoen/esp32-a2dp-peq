@@ -89,6 +89,17 @@ static void publish(void)
     unlock_config();
 }
 
+uint32_t audio_eq_get_config(peq_config_t *config, bool *active, bool *filters)
+{
+    lock_config();
+    *config = s_pending;
+    *active = s_pending_profile;
+    *filters = s_pending_filters;
+    uint32_t generation = atomic_load(&s_generation);
+    unlock_config();
+    return generation;
+}
+
 void audio_eq_profiles_reset(void)
 {
     s_writer_generation = UINT32_MAX;

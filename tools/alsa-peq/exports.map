@@ -1,0 +1,6 @@
+{
+    global:
+        _snd_pcm_btpeq_open;
+        __snd_pcm_btpeq_open_dlsym_pcm_*;
+    local: *;
+};

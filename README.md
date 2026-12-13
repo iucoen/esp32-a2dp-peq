@@ -341,7 +341,8 @@ BLE supports one connection without pairing. No FIR upload is implemented.
 The fixed-point engine and volume curve live in `components/audio_dsp/audio_dsp.c`.
 `audio_dsp_profiles.c` handles profile storage, publication, and BLE protocol
 commands. The ESP32 adapter supplies NVS and cross-core locking callbacks.
-The playback engine installs new settings with `audio_eq_apply_config()`.
+The ALSA plugin links only the DSP engine and applies snapshots from the live
+mapping. Both playback paths install settings with `audio_eq_apply_config()`.
 At block boundaries, the audio writer calls `audio_eq_profiles_prepare(rate)` and updates
 volume with `audio_eq_set_volume(linear_volume)`. Each sample is processed with
 `audio_eq_process(input, output)` with `const int16_t input[2]` and
