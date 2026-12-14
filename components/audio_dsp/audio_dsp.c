@@ -1,4 +1,5 @@
 #include "audio_dsp.h"
+#include <stddef.h>
 #include <string.h>
 
 /* Opt in with -DAUDIO_DSP_USE_SIMD=1 on targets with useful integer SIMD. */
@@ -9,9 +10,34 @@
 #error "AUDIO_DSP_USE_SIMD must be 0 or 1"
 #endif
 
+#if AUDIO_DSP_USE_SIMD
+typedef int16_t dsp_pcm_t __attribute__((vector_size(4)));
+typedef int32_t dsp_sample_t __attribute__((vector_size(8)));
+typedef uint32_t dsp_unsigned_t __attribute__((vector_size(8)));
+typedef int64_t dsp_wide_t __attribute__((vector_size(16)));
+typedef uint64_t dsp_acc_t __attribute__((vector_size(16)));
+#define DSP_CONVERT(value) __builtin_convertvector((value), dsp_sample_t)
+#else
+typedef int16_t dsp_pcm_t;
+typedef int32_t dsp_sample_t;
+typedef uint32_t dsp_unsigned_t;
+typedef uint64_t dsp_acc_t;
+#define DSP_CONVERT(value) ((dsp_sample_t)(value))
+#endif
+
 /* Private Q2.30 histories; input/output remain Q1.31. */
 /* Keep left/right adjacent for each history so SIMD can load/store a pair. */
-typedef struct { int32_t x1[2], x2[2], y1[2], y2[2]; } peq_state_t;
+typedef struct {
+    _Alignas(dsp_sample_t) int32_t x1[2];
+    int32_t x2[2], y1[2], y2[2];
+} peq_state_t;
+
+_Static_assert(_Alignof(peq_state_t) >= _Alignof(dsp_sample_t) &&
+               offsetof(peq_state_t, x2) % _Alignof(dsp_sample_t) == 0 &&
+               offsetof(peq_state_t, y1) % _Alignof(dsp_sample_t) == 0 &&
+               offsetof(peq_state_t, y2) % _Alignof(dsp_sample_t) == 0,
+               "stereo histories must be aligned for SIMD");
+
 typedef struct {
     peq_config_t config;
     peq_state_t state[PEQ_MAX_BANDS];
@@ -34,21 +60,6 @@ static uint16_t peq_combined_gain(uint16_t preamp, uint16_t volume)
 {
     return ((uint32_t)preamp * volume + 32768u) >> 16;
 }
-
-#if AUDIO_DSP_USE_SIMD
-typedef int16_t dsp_pcm_t __attribute__((vector_size(4)));
-typedef int32_t dsp_sample_t __attribute__((vector_size(8)));
-typedef uint32_t dsp_unsigned_t __attribute__((vector_size(8)));
-typedef int64_t dsp_wide_t __attribute__((vector_size(16)));
-typedef uint64_t dsp_acc_t __attribute__((vector_size(16)));
-#define DSP_CONVERT(value) __builtin_convertvector((value), dsp_sample_t)
-#else
-typedef int16_t dsp_pcm_t;
-typedef int32_t dsp_sample_t;
-typedef uint32_t dsp_unsigned_t;
-typedef uint64_t dsp_acc_t;
-#define DSP_CONVERT(value) ((dsp_sample_t)(value))
-#endif
 
 static inline dsp_sample_t load_history(const int32_t *values)
 {
