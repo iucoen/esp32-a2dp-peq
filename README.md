@@ -168,6 +168,11 @@ The GTK port uses BlueZ and supports the same live editing, profile slots,
 response graph, and editable JSON and Equalizer APO presets. See the
 [Linux app guide](tools/linux-peq/README.md) for dependencies and usage.
 
+### Browser app
+
+Open [the local editor](tools/web-peq/index.html) in a browser with Web Bluetooth
+support. See the [browser app guide](tools/web-peq/README.md) for setup.
+
 ### RAM workflow and storage
 
 Load a saved slot (or a flat preset) into RAM. Configure the RAM profile's name,

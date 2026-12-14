@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PEQ Remote</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="model.js"></script>
+  <script defer src="receiver.js"></script>
+  <script defer src="graph.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>PEQ Remote</h1>
+      <span id="connection" role="status">Disconnected</span>
+      <button id="connect" class="primary">Connect</button>
+    </header>
+    <section class="toolbar" aria-label="Profile controls">
+      <label>Profile <select id="profile"></select></label>
+      <button id="reload" hidden>Reload slot</button>
+      <div class="files">
+        <button id="import">Import…</button>
+        <input id="file" type="file" accept=".json,.txt" hidden>
+        <button id="export-json">Export JSON</button>
+        <button id="export-text">Export APO</button>
+        <button id="save">Save As…</button>
+      </div>
+    </section>
+    <section class="preamp" aria-label="Preamp and EQ">
+      <label for="preamp">Preamp</label>
+      <input id="preamp-slider" type="range" min="-24" max="0" step="0.25" aria-label="Preamp slider">
+      <input id="preamp" type="number" min="-120" max="0" step="any">
+      <span>dB</span>
+      <label class="eq"><input id="eq" type="checkbox" checked> EQ</label>
+    </section>
+    <figure aria-labelledby="plot-caption">
+      <figcaption id="plot-caption"><span>Frequency response · dB</span><span id="headroom"></span></figcaption>
+      <canvas id="graph" aria-label="Response from 20 Hz to 20 kHz on a ±12 dB scale"></canvas>
+    </figure>
+    <section aria-labelledby="filters-title">
+      <div class="band-header">
+        <h2 id="filters-title">Parametric filters</h2>
+        <label>Bands <input id="count" type="number" min="0" max="10" step="1"></label>
+      </div>
+      <table>
+        <thead><tr><th>On</th><th>Filter</th><th>Hz</th><th>Gain</th><th>dB</th><th>Q</th></tr></thead>
+        <tbody id="bands"></tbody>
+      </table>
+    </section>
+    <p id="notice" role="status"></p>
+  </main>
+  <dialog id="save-dialog">
+    <form id="save-form">
+      <h2>Save preset as</h2>
+      <label>Slot <select id="destination"></select></label>
+      <label>Name <input id="name" required></label>
+      <p id="save-help">Up to 15 UTF-8 bytes. Saving replaces the slot and makes it the startup profile.</p>
+      <div class="dialog-actions">
+        <button type="button" id="cancel">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
