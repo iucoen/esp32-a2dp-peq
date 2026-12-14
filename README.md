@@ -136,7 +136,8 @@ For any technical queries, please open an [issue](https://github.com/espressif/e
 
 The receiver exposes BLE control alongside Classic A2DP, with eight saved profiles
 and one temporary RAM working profile. Firmware supports twenty stereo biquads;
-the [native macOS app](tools/macos-peq/README.md) limits editing to **10 bands**.
+the [macOS](tools/macos-peq/README.md) and [Linux](tools/linux-peq/README.md) apps
+limit editing to **10 bands**.
 All profiles are designed for **44.1 kHz**. At **48 kHz**, the biquad filters are
 bypassed, but the selected profile's preamp is still applied to retain the same
 preamp attenuation as at 44.1 kHz and avoid a sudden volume jump. AVRCP volume
@@ -156,6 +157,16 @@ slots. Editing is live by default; profile selection and edits use RAM only.
 Custom. Saving also makes that saved slot the startup selection.
 The current playback selection remains unchanged by saving. See the
 [app guide](tools/macos-peq/README.md) for details.
+
+### Linux app
+
+```sh
+/usr/bin/python3 -B tools/linux-peq/peq_remote.py
+```
+
+The GTK port uses BlueZ and supports the same live editing, profile slots,
+response graph, and editable JSON and Equalizer APO presets. See the
+[Linux app guide](tools/linux-peq/README.md) for dependencies and usage.
 
 ### RAM workflow and storage
 
