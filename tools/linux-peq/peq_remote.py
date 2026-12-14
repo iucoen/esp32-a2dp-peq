@@ -2,6 +2,8 @@
 """PEQ Remote for Linux."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from decimal import Decimal, ROUND_HALF_UP
+import locale
 from pathlib import Path
 
 import gi
@@ -47,12 +49,46 @@ def spin(value, minimum, maximum, step, digits, label):
     control.set_digits(digits)
     control.set_value(value)
     control.set_numeric(True)
+    control.set_update_policy(Gtk.SpinButtonUpdatePolicy.IF_VALID)
     control.get_accessible().set_name(label)
     return control
 
 
+class RoundedSpinButton(Gtk.SpinButton):
+    def __init__(self, value, minimum, maximum, step, places, label):
+        self.quantum = Decimal(1).scaleb(-places)
+        self.decimal_point = locale.localeconv()["decimal_point"]
+        self.displayed = ""
+        adjustment = Gtk.Adjustment(value=value, lower=minimum, upper=maximum,
+                                    step_increment=step, page_increment=10 * step)
+        super().__init__(adjustment=adjustment, climb_rate=step, digits=12, numeric=True, width_chars=8)
+        self.set_update_policy(Gtk.SpinButtonUpdatePolicy.IF_VALID)
+        self.get_accessible().set_name(label)
+        self.do_output()
+
+    def do_output(self):
+        value = Decimal(str(self.get_value())).quantize(self.quantum, rounding=ROUND_HALF_UP)
+        text = format(value, "f")
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        self.displayed = text.replace(".", self.decimal_point) if value else "0"
+        self.set_text(self.displayed)
+        return True
+
+    def do_input(self, _new_value):
+        # GTK reads the entry even when the user leaves it without editing.
+        # Let its default parser see the original value in that case.
+        text = self.get_text()
+        if text == self.displayed:
+            original = format(Decimal(str(self.get_value())), "f")
+            self.set_text(original.replace(".", self.decimal_point))
+        elif not any(character.isdecimal() for character in text):
+            return Gtk.INPUT_ERROR
+        return 0
+
+
 def gain_controls(value, minimum, maximum, slider_min, slider_max, slider_step, label, changed):
-    number = spin(value, minimum, maximum, 1 / 256, 3, label)
+    number = RoundedSpinButton(value, minimum, maximum, 1 / 256, 1, label)
     slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, slider_min, slider_max, slider_step)
     slider.set_draw_value(False)
     slider.set_hexpand(True)
@@ -246,7 +282,7 @@ class EditorWindow(Gtk.ApplicationWindow):
             types.append(key, title)
         types.set_active_id(band.kind)
         frequency = spin(band.frequency, 1, 22049, 1, 0, prefix + " frequency (Hz)")
-        quality = spin(band.q, Q_MIN, Q_MAX, 1 / 256, 4, prefix + " Q")
+        quality = RoundedSpinButton(band.q, Q_MIN, Q_MAX, 1 / 256, 2, prefix + " Q")
         gain, number = gain_controls(band.gain, -120, 120, -24, 24, 0.25, prefix + " gain",
                                     lambda value: self.change_band(band, "gain", value))
 

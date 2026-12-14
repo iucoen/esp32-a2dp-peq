@@ -54,6 +54,73 @@ struct ResponseGraph: View {
     }
 }
 
+private struct NumberField: NSViewRepresentable {
+    let title: String
+    @Binding var value: Double
+    let digits: Int
+    @Environment(\.locale) private var locale
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(title: String, value: Binding<Double>, digits: Int) {
+        self.title = title
+        _value = value
+        self.digits = digits
+    }
+
+    private var display: String {
+        value.formatted(.number.locale(locale).grouping(.never).precision(.fractionLength(digits)))
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(string: "")
+        field.placeholderString = title
+        field.isEditable = true
+        field.bezelStyle = .roundedBezel
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.field = self
+        field.isEnabled = isEnabled
+        guard field.currentEditor() == nil else { return }
+        context.coordinator.refresh(field)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(field: self) }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var field: NumberField
+        private var displayed = ""
+        private var displayedValue: Double?
+
+        init(field: NumberField) { self.field = field }
+
+        func refresh(_ control: NSTextField) {
+            displayed = field.display
+            displayedValue = field.value
+            if control.stringValue != displayed { control.stringValue = displayed }
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            guard let control = notification.object as? NSTextField else { return }
+            // Keep the draft as text until AppKit ends the edit. An untouched
+            // rounded display must never replace the underlying precise value.
+            let text = control.stringValue
+            if text != displayed, field.value == displayedValue {
+                let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: field.locale.decimalSeparator ?? ".", with: ".")
+                    .replacingOccurrences(of: "−", with: "-")
+                if let value = Double(normalized), value.isFinite, value != field.value {
+                    field.value = value
+                }
+            }
+            refresh(control)
+        }
+    }
+}
+
 struct BandRow: View {
     let index: Int
     @Binding var band: Band
@@ -63,15 +130,15 @@ struct BandRow: View {
             Picker("Filter", selection: $band.kind) {
                 ForEach(FilterKind.allCases, id: \.self) { kind in Text(kind.title).tag(kind) }
             }.labelsHidden().frame(width: 112).accessibilityLabel("Band \(index+1) filter type")
-            TextField("Hz", value: $band.frequency, format: .number.precision(.fractionLength(0)))
+            NumberField(title: "Hz", value: $band.frequency, digits: 0)
                 .frame(width: 78).accessibilityLabel("Band \(index+1) frequency in hertz")
             Slider(value: $band.gain, in: min(-24,band.gain)...max(24,band.gain), step: 0.25)
                 .disabled(!band.kind.hasGain).accessibilityLabel("Band \(index+1) gain")
-            TextField("dB", value: $band.gain, format: .number.precision(.fractionLength(1)))
+            NumberField(title: "dB", value: $band.gain, digits: 1)
                 .frame(width: 68).disabled(!band.kind.hasGain).accessibilityLabel("Band \(index+1) gain in decibels")
-            TextField("Q", value: $band.q, format: .number.precision(.fractionLength(2)))
+            NumberField(title: "Q", value: $band.q, digits: 2)
                 .frame(width: 68).disabled(!band.kind.hasGain).accessibilityLabel("Band \(index+1) Q")
-        }.textFieldStyle(.roundedBorder)
+        }
     }
 }
 
@@ -91,6 +158,13 @@ struct ContentView: View {
         case .custom: return "Custom"
         case .bypass: return "Bypass"
         }
+    }
+    private func finishNumberEdit() {
+        _ = NSApp.keyWindow?.makeFirstResponder(nil)
+    }
+    private func chooseProfile(_ choice: ProfileChoice) {
+        finishNumberEdit()
+        editor.choose(choice)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -136,14 +210,14 @@ struct ContentView: View {
             HStack(spacing: 10) {
                 Text("Profile").frame(width: 60, alignment: .leading)
                 Menu {
-                    Button("Bypass") { editor.choose(.bypass) }
+                    Button("Bypass") { chooseProfile(.bypass) }
                     Divider()
                     ForEach(0..<8) { slot in
-                        Button(editor.slotTitle(slot)) { editor.choose(.slot(slot)) }
+                        Button(editor.slotTitle(slot)) { chooseProfile(.slot(slot)) }
                             .disabled(!bluetooth.connected)
                     }
                     Divider()
-                    Button("Custom") { editor.choose(.custom) }
+                    Button("Custom") { chooseProfile(.custom) }
                 } label: {
                     Text(profileTitle).frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -151,13 +225,23 @@ struct ContentView: View {
                 .accessibilityLabel("Profile")
                 .disabled(editor.busy || (bluetooth.connected && !editor.ready))
                 Spacer(minLength: 0)
-                Button("Import…") { editor.importPreset() }.keyboardShortcut("o")
+                Button("Import…") {
+                    finishNumberEdit()
+                    editor.importPreset()
+                }.keyboardShortcut("o")
                     .disabled(editor.isBypassed || editor.busy || (bluetooth.connected && !editor.ready))
                 Menu("Export") {
-                    Button("Editable preset (.json)…") { editor.exportPreset(text: false) }
-                    Button("Equalizer APO text…") { editor.exportPreset(text: true) }
+                    Button("Editable preset (.json)…") {
+                        finishNumberEdit()
+                        editor.exportPreset(text: false)
+                    }
+                    Button("Equalizer APO text…") {
+                        finishNumberEdit()
+                        editor.exportPreset(text: true)
+                    }
                 }.fixedSize().disabled(!editor.canEdit || editor.validation != nil)
                 Button(editor.selection == .custom ? "Save As…" : "Save") {
+                    finishNumberEdit()
                     if editor.selection == .custom {
                         saveSlot = (0..<8).first(where: { editor.slots[$0] == nil }) ?? 0
                         saveName = editor.preset.name
@@ -171,8 +255,8 @@ struct ContentView: View {
                 Slider(value: $editor.preset.preamp, in: min(-24,editor.preset.preamp)...0, step: 0.25)
                     .frame(width: 200)
                     .accessibilityLabel("Preamp gain")
-                TextField("dB", value: $editor.preset.preamp, format: .number.precision(.fractionLength(1)))
-                    .frame(width: 68).textFieldStyle(.roundedBorder)
+                NumberField(title: "dB", value: $editor.preset.preamp, digits: 1)
+                    .frame(width: 68).accessibilityLabel("Preamp in decibels")
                 Text("dB").foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 Toggle("EQ", isOn: Binding(

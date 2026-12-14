@@ -7,6 +7,9 @@ const {draw} = PeqGraph;
 const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(node => [node.id, node]));
 const draftKey = "peq-remote.draft";
 const bluetooth = navigator.bluetooth;
+const dbFormat = new Intl.NumberFormat("en-US", {maximumFractionDigits: 1, useGrouping: false});
+const qFormat = new Intl.NumberFormat("en-US", {maximumFractionDigits: 2, useGrouping: false});
+const displayNumber = (value, format) => Number(format.format(value));
 let receiver = null, choice = CUSTOM, preset = flat(), readback = null, opaque = false;
 let busy = false, live = false, dirty = false, timer, failure = "", notice = "Connect a receiver to apply edits live.";
 let plotted = null, plottedEQ = true;
@@ -88,6 +91,15 @@ function numeric(value, min, max, label) {
   return input;
 }
 
+function formatOnBlur(input, readValue, format) {
+  input.addEventListener("blur", () => {
+    const value = readValue();
+    if (Number.isFinite(value) && value >= Number(input.min) && value <= Number(input.max)) {
+      input.value = displayNumber(value, format);
+    }
+  });
+}
+
 function drawBands() {
   ui.bands.replaceChildren();
   ui.count.value = preset.bands.length;
@@ -103,8 +115,10 @@ function drawBands() {
     for (const [value, title] of Object.entries(FILTERS)) kind.add(option(title, value));
     kind.value = row.kind;
     const frequency = numeric(Math.trunc(row.frequency), 1, 22049, `${prefix} frequency (Hz)`);
-    const gain = numeric(Number(row.gain.toFixed(3)), -120, 120, `${prefix} gain (dB)`);
-    const q = numeric(Number(row.q.toFixed(6)), 1/256, 65535/256, `${prefix} Q`);
+    const gain = numeric(displayNumber(row.gain, dbFormat), -120, 120, `${prefix} gain (dB)`);
+    const q = numeric(displayNumber(row.q, qFormat), 1/256, 65535/256, `${prefix} Q`);
+    formatOnBlur(gain, () => row.gain, dbFormat);
+    formatOnBlur(q, () => row.q, qFormat);
     const slider = document.createElement("input");
     slider.type = "range";
     slider.step = "0.25";
@@ -122,7 +136,11 @@ function drawBands() {
     frequency.oninput = () => { row.frequency = frequency.valueAsNumber; edit(); };
     q.oninput = () => { row.q = q.valueAsNumber; edit(); };
     gain.oninput = () => { row.gain = gain.valueAsNumber; refreshGain(); edit(); };
-    slider.oninput = () => { row.gain = slider.valueAsNumber; gain.value = row.gain; edit(); };
+    slider.oninput = () => {
+      row.gain = slider.valueAsNumber;
+      gain.value = displayNumber(row.gain, dbFormat);
+      edit();
+    };
     const tr = ui.bands.insertRow();
     for (const widget of [label, kind, frequency, slider, gain, q]) tr.insertCell().append(widget);
   }
@@ -146,7 +164,7 @@ function install(nextChoice, profile) {
   notice = choice === BYPASS ? "Bypassed. Select a profile to edit." : opaque ?
     "Read-only profile. Choose Custom and import an editable preset to replace it." :
     "Edits apply live. Save writes flash.";
-  ui.preamp.value = Number(preset.preamp.toFixed(3));
+  ui.preamp.value = displayNumber(preset.preamp, dbFormat);
   refreshPreampSlider();
   drawBands();
   renderChoices();
@@ -274,9 +292,10 @@ ui.eq.onchange = event => {
   run(() => receiver.setEQ(enabled));
 };
 ui.preamp.oninput = () => { preset.preamp = ui.preamp.valueAsNumber; refreshPreampSlider(); edit(); };
+formatOnBlur(ui.preamp, () => preset.preamp, dbFormat);
 ui["preamp-slider"].oninput = () => {
   preset.preamp = ui["preamp-slider"].valueAsNumber;
-  ui.preamp.value = preset.preamp;
+  ui.preamp.value = displayNumber(preset.preamp, dbFormat);
   edit();
 };
 ui.count.onchange = () => {
@@ -303,7 +322,7 @@ ui.file.onchange = async () => {
     choice = CUSTOM;
     opaque = false;
     notice = `Imported ${preset.name}.`;
-    ui.preamp.value = Number(preset.preamp.toFixed(3));
+    ui.preamp.value = displayNumber(preset.preamp, dbFormat);
     refreshPreampSlider();
     drawBands();
     renderChoices();
@@ -356,7 +375,7 @@ ui.name.oninput = () => ui.name.setCustomValidity("");
 ui.cancel.onclick = () => ui["save-dialog"].close();
 ui["save-dialog"].onclose = schedule;
 
-ui.preamp.value = Number(preset.preamp.toFixed(3));
+ui.preamp.value = displayNumber(preset.preamp, dbFormat);
 refreshPreampSlider();
 if (!bluetooth) notice = "Web Bluetooth is unavailable. Open this page in Chromium with Web Bluetooth enabled.";
 renderChoices();
