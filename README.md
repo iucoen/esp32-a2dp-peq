@@ -8,8 +8,9 @@ S/PDIF output, AVRCP volume control, and BLE-controlled parametric EQ.
 
 The Bluedroid external-codec path delivers encoded media through
 `esp_a2d_sink_register_audio_data_callback()`. The application decodes it with
-[esp_audio_codec](https://components.espressif.com/components/espressif/esp_audio_codec),
-applies volume and EQ, and encodes the samples as S/PDIF. The ESP32's I2S
+[esp_audio_codec](https://components.espressif.com/components/espressif/esp_audio_codec)
+and converts it to 44.1 kHz stereo PCM before writing it to the PCM ring. The
+output task applies volume and EQ, then encodes the samples as S/PDIF. The ESP32's I2S
 peripheral clocks the encoded S/PDIF waveform out through a single GPIO.
 
 ## Required components
@@ -138,10 +139,9 @@ The receiver exposes BLE control alongside Classic A2DP, with eight saved profil
 and one temporary RAM working profile. Firmware supports twenty stereo biquads;
 the [macOS](tools/macos-peq/README.md) and [Linux](tools/linux-peq/README.md) apps
 limit editing to **10 bands**.
-All profiles are designed for **44.1 kHz**. At **48 kHz**, the biquad filters are
-bypassed, but the selected profile's preamp is still applied to retain the same
-preamp attenuation as at 44.1 kHz and avoid a sudden volume jump. AVRCP volume
-also remains active. Other non-44.1 kHz playback rates behave the same way.
+All profiles are designed for **44.1 kHz**. With S/PDIF output, 48 kHz audio is
+resampled to 44.1 kHz so it uses the same preamp, biquads, and AVRCP volume as
+native 44.1 kHz audio.
 
 ### macOS app
 
@@ -287,9 +287,7 @@ include a `parameters` array of seven-byte records. `get`/`list` return both.
 Raw profiles without metadata remain playable but cannot be parameter-edited.
 
 `eq off` bypasses the filters while retaining the selected profile's preamp
-and current volume. Non-44.1 kHz playback behaves the same way; returning to
-44.1 kHz restores the filters if the EQ switch is on. `bypass` deselects the
-profile and removes its preamp as well.
+and current volume. `bypass` deselects the profile and removes its preamp as well.
 
 ### GATT protocol 4
 

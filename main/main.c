@@ -32,6 +32,11 @@
 #include "audio_sink_service.h"
 #include "audio_eq.h"
 
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+#include "esp_cpu.h"
+#include "resample_48k.h"
+#endif
+
 #define BT_A2DP_RAW_Q_DEPTH           24
 #define BT_A2DP_DECODE_TASK_STACK     4096
 #ifndef BT_A2DP_DECODE_TASK_PRIO
@@ -47,6 +52,13 @@ static esp_audio_dec_handle_t s_dec_hdl;
 static bool s_dec_opened;
 #ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
 static unsigned s_pcm_channels;
+static bool s_resample_enabled;
+static struct {
+    uint32_t block_cycles;
+    uint32_t peak_cycles;
+    uint64_t total_cycles;
+    unsigned blocks;
+} s_resample_compute;
 #endif
 /* device name */
 static const char local_device_name[] = CONFIG_EXAMPLE_LOCAL_DEVICE_NAME;
@@ -161,6 +173,9 @@ static void bt_app_audio_decoder_close(void)
 {
 #ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
     s_pcm_channels = 0;
+    s_resample_enabled = false;
+    resample_48k_reset();
+    memset(&s_resample_compute, 0, sizeof(s_resample_compute));
 #endif
     if (!s_dec_opened) {
         return;
@@ -238,12 +253,40 @@ static esp_audio_err_t bt_app_audio_decoder_apply_mcc(const esp_a2d_mcc_t *mcc)
 
 #ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
     s_pcm_channels = channels;
+    s_resample_enabled = sample_rate == 48000;
+    if (s_resample_enabled) {
+        ESP_LOGI(BT_AV_TAG, "Resampling 48000 Hz PCM to 44100 Hz");
+    }
 #endif
     s_dec_opened = true;
     return ESP_AUDIO_ERR_OK;
 }
 
 #ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+static void bt_app_resample_block_done(void)
+{
+    const uint32_t cycles = s_resample_compute.block_cycles;
+    s_resample_compute.block_cycles = 0;
+    s_resample_compute.total_cycles += cycles;
+    if (cycles > s_resample_compute.peak_cycles) {
+        s_resample_compute.peak_cycles = cycles;
+    }
+
+    /* Normalize by the time represented by the output blocks. */
+    const unsigned report_blocks = 5u * 44100u / RESAMPLE_48K_OUTPUT_FRAMES;
+    if (++s_resample_compute.blocks < report_blocks) {
+        return;
+    }
+    const uint64_t block_budget = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * UINT64_C(1000000)
+                                  * RESAMPLE_48K_OUTPUT_FRAMES / 44100u;
+    const uint32_t avg = s_resample_compute.total_cycles * 1000u / (report_blocks * block_budget);
+    const uint32_t peak = s_resample_compute.peak_cycles * UINT64_C(1000) / block_budget;
+    ESP_LOGI(BT_AV_TAG, "Resampler compute: avg=%" PRIu32 ".%" PRIu32
+             "%% peak=%" PRIu32 ".%" PRIu32 "%% of core 0",
+             avg / 10, avg % 10, peak / 10, peak % 10);
+    memset(&s_resample_compute, 0, sizeof(s_resample_compute));
+}
+
 static void bt_app_spdif_pcm_output(const int16_t *samples, size_t frames)
 {
     if (s_pcm_channels == 2) {
@@ -251,6 +294,7 @@ static void bt_app_spdif_pcm_output(const int16_t *samples, size_t frames)
         return;
     }
 
+    /* Expand mono after resampling so it needs only one transform per block. */
     static int16_t stereo[256][2];
     while (frames) {
         const size_t capacity = sizeof(stereo) / sizeof(stereo[0]);
@@ -276,7 +320,24 @@ static void bt_app_decoded_pcm_output(const uint8_t *data, size_t bytes)
         ESP_LOGE(BT_AV_TAG, "Decoder output is not a whole number of PCM frames");
         return;
     }
-    bt_app_spdif_pcm_output((const int16_t *)data, bytes / frame_bytes);
+    const int16_t *input = (const int16_t *)data;
+    size_t frames = bytes / frame_bytes;
+    if (!s_resample_enabled) {
+        bt_app_spdif_pcm_output(input, frames);
+        return;
+    }
+    while (frames) {
+        const int16_t *output;
+        const uint32_t start = esp_cpu_get_cycle_count();
+        const size_t consumed = resample_48k_push(input, frames, s_pcm_channels, &output);
+        s_resample_compute.block_cycles += esp_cpu_get_cycle_count() - start;
+        if (output) {
+            bt_app_resample_block_done();
+            bt_app_spdif_pcm_output(output, RESAMPLE_48K_OUTPUT_FRAMES);
+        }
+        input += consumed * s_pcm_channels;
+        frames -= consumed;
+    }
 #else
     audio_sink_srv_data_output(data, bytes);
 #endif

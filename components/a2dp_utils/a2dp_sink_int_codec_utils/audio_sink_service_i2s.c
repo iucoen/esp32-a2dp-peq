@@ -23,7 +23,8 @@
 
 #if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S)
 
-/* The decoder task supplies 16-bit stereo PCM. */
+/* The decoder task supplies 16-bit stereo PCM at 44.1 kHz. */
+#define SPDIF_PCM_RATE 44100
 #define SPDIF_CHUNK_FRAMES 64
 typedef struct __attribute__((aligned(4), may_alias)) {
     int16_t left, right;
@@ -47,7 +48,6 @@ typedef struct {
     TaskHandle_t write_task_handle;   /* handle of writing task */
     RingbufHandle_t ringbuf;          /* handle of ringbuffer */
     SemaphoreHandle_t write_semaphore;/* handle of write semaphore */
-    uint32_t sample_rate;
     uint16_t ringbuffer_mode;         /* ringbuffer mode */
 } audio_sink_srv_i2s_cb_t;
 
@@ -86,8 +86,8 @@ static void report_compute(void)
     int64_t now = esp_timer_get_time();
     if (now - s_last_compute_report < 5000000 || !s_compute_frames) return;
     const uint64_t hz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * UINT64_C(1000000);
-    uint32_t avg = s_compute_cycles * s_i2s_cb.sample_rate * 1000 / (s_compute_frames * hz);
-    uint32_t peak = (uint64_t)s_peak_cycles_per_frame * s_i2s_cb.sample_rate * 1000 / hz;
+    uint32_t avg = s_compute_cycles * SPDIF_PCM_RATE * 1000 / (s_compute_frames * hz);
+    uint32_t peak = (uint64_t)s_peak_cycles_per_frame * SPDIF_PCM_RATE * 1000 / hz;
     size_t bytes = 0;
     vRingbufferGetInfo(s_i2s_cb.ringbuf, NULL, NULL, NULL, NULL, &bytes);
     ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG,
@@ -108,7 +108,6 @@ void audio_sink_srv_set_gain(uint16_t gain)
 }
 
 /* Owned by the original writer task; reset when a new service is opened. */
-static uint32_t s_encoder_rate;
 static unsigned s_block_frame;
 
 /* BMC table adapted from the supplied public-domain/CC0 spdif.c. */
@@ -157,8 +156,8 @@ static inline void spdif_subframe(uint32_t *dst, int32_t sample, unsigned frame,
 {
     /* Input is signed 32-bit PCM; discard the low 8 bits for the 24-bit S/PDIF payload. */
     uint32_t pcm = (uint32_t)sample >> 8;
-    /* The 48 kHz channel status code sets bit 25. */
-    unsigned c = frame == 2 || (frame == 25 && s_encoder_rate == 48000);
+    /* Channel status bits 24–27 are zero for 44.1 kHz. */
+    unsigned c = frame == 2;
     if (frame >= 32 && frame < 36)
         c = (0x0bu >> (frame - 32)) & 1u; /* consumer 24-bit PCM */
     unsigned p = __builtin_parity(pcm) ^ c;
@@ -200,16 +199,11 @@ static bool spdif_send(const uint32_t *buf, size_t size)
 static bool spdif_write_pcm_impl(const pcm_frame_t *data, size_t frames)
 {
     static uint32_t out[SPDIF_CHUNK_FRAMES * 4]; /* sole writer owns this buffer; keep off task stack */
-    if (s_encoder_rate != s_i2s_cb.sample_rate) {
-        s_encoder_rate = s_i2s_cb.sample_rate;
-        s_block_frame = 0;
-        audio_eq_profiles_reset();
-    }
     size_t n = 0;
     uint32_t compute_start = esp_cpu_get_cycle_count();
     for (size_t i = 0; i < frames; ++i) {
         if (n == 0) {
-            audio_eq_profiles_prepare(s_encoder_rate);
+            audio_eq_profiles_prepare(SPDIF_PCM_RATE);
             audio_eq_set_volume(atomic_load_explicit(&s_gain, memory_order_relaxed));
         }
         const int16_t input[2] = {data[i].left, data[i].right};
@@ -256,6 +250,7 @@ static void audio_sink_srv_i2s_task_handler(void *arg)
      */
     const size_t item_size_upto = 360 * sizeof(pcm_frame_t);
 
+    audio_eq_profiles_reset();
     for (;;) {
         if (pdTRUE == xSemaphoreTake(s_i2s_cb.write_semaphore, portMAX_DELAY)) {
             for (;;) {
@@ -294,11 +289,9 @@ void audio_sink_srv_open(void)
      * Preserve the original DMA duration where the 4092-byte limit allows. */
     chan_cfg.dma_frame_num = chan_cfg.dma_frame_num <= 255 ?
                              chan_cfg.dma_frame_num * 2 : 510;
-    s_i2s_cb.sample_rate = 44100;
-    s_encoder_rate = 0;
     s_block_frame = 0;
     i2s_std_config_t std_cfg = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(44100 * 2),
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SPDIF_PCM_RATE * 2),
         .slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
             .mclk = I2S_GPIO_UNUSED,
@@ -393,35 +386,7 @@ void audio_sink_srv_stop(void)
 
 void audio_sink_srv_codec_info_update(esp_a2d_mcc_t *mcc)
 {
-    bool rate_44100;
-    bool rate_48000;
-    if (mcc->type == ESP_A2D_MCT_SBC) {
-        rate_44100 = mcc->cie.sbc_info.samp_freq & ESP_A2D_SBC_CIE_SF_44K;
-        rate_48000 = mcc->cie.sbc_info.samp_freq & ESP_A2D_SBC_CIE_SF_48K;
-    } else if (mcc->type == ESP_A2D_MCT_M24) {
-        rate_44100 = mcc->cie.m24_info.samp_freq1 & ESP_A2D_M24_CIE_SF1_44K;
-        rate_48000 = mcc->cie.m24_info.samp_freq2 & ESP_A2D_M24_CIE_SF2_48K;
-    } else {
-        return;
-    }
-    if (!rate_44100 && !rate_48000) {
-        return;
-    }
-
-    const uint32_t sample_rate = rate_48000 ? 48000 : 44100;
-    if (sample_rate == s_i2s_cb.sample_rate) {
-        return;
-    }
-
-    const bool was_enabled = s_i2s_cb.chan_st == CHANNEL_STATUS_ENABLED;
-    audio_sink_srv_stop();
-    i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate * 2u);
-    ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_i2s_cb.tx_chan, &clk_cfg));
-    s_i2s_cb.sample_rate = sample_rate;
-    ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "Audio player configured, sample rate: %" PRIu32, sample_rate);
-    if (was_enabled) {
-        audio_sink_srv_start();
-    }
+    (void)mcc;
 }
 
 /* Sole decoder producer; all queued data consists of complete stereo frames. */
