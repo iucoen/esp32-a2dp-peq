@@ -153,29 +153,12 @@ static inline uint16_t bmc_byte(uint8_t value, bool previous)
     return ((bool)(code >> 15) == previous) ? (uint16_t)(code ^ 0xffffu) : code;
 }
 
-static unsigned spdif_rate_code(uint32_t rate)
-{
-    switch (rate) {
-    case 22050: return 4;
-    case 24000: return 6;
-    case 32000: return 3;
-    case 44100: return 0;
-    case 48000: return 2;
-    case 88200: return 8;
-    case 96000: return 10;
-    case 176400: return 12;
-    case 192000: return 14;
-    default: return 1; /* sample frequency not indicated */
-    }
-}
-
 static inline void spdif_subframe(uint32_t *dst, int32_t sample, unsigned frame, bool right)
 {
     /* Input is signed 32-bit PCM; discard the low 8 bits for the 24-bit S/PDIF payload. */
     uint32_t pcm = (uint32_t)sample >> 8;
-    unsigned c = frame == 2;
-    if (frame >= 24 && frame < 28)
-        c = (spdif_rate_code(s_encoder_rate) >> (frame - 24)) & 1u;
+    /* The 48 kHz channel status code sets bit 25. */
+    unsigned c = frame == 2 || (frame == 25 && s_encoder_rate == 48000);
     if (frame >= 32 && frame < 36)
         c = (0x0bu >> (frame - 32)) & 1u; /* consumer 24-bit PCM */
     unsigned p = __builtin_parity(pcm) ^ c;
@@ -410,59 +393,32 @@ void audio_sink_srv_stop(void)
 
 void audio_sink_srv_codec_info_update(esp_a2d_mcc_t *mcc)
 {
-    ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "A2DP audio stream configuration, codec type: %d", mcc->type);
-    const bool was_enabled = s_i2s_cb.chan_st == CHANNEL_STATUS_ENABLED;
-    audio_sink_srv_stop();
-
+    bool rate_44100;
+    bool rate_48000;
     if (mcc->type == ESP_A2D_MCT_SBC) {
-        int sample_rate = 16000;
-        if (mcc->cie.sbc_info.samp_freq & ESP_A2D_SBC_CIE_SF_32K) {
-            sample_rate = 32000;
-        } else if (mcc->cie.sbc_info.samp_freq & ESP_A2D_SBC_CIE_SF_44K) {
-            sample_rate = 44100;
-        } else if (mcc->cie.sbc_info.samp_freq & ESP_A2D_SBC_CIE_SF_48K) {
-            sample_rate = 48000;
-        }
-
-        i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate * 2u);
-        ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_i2s_cb.tx_chan, &clk_cfg));
-        s_i2s_cb.sample_rate = sample_rate;
-        ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "Audio player configured, sample rate: %d", sample_rate);
+        rate_44100 = mcc->cie.sbc_info.samp_freq & ESP_A2D_SBC_CIE_SF_44K;
+        rate_48000 = mcc->cie.sbc_info.samp_freq & ESP_A2D_SBC_CIE_SF_48K;
     } else if (mcc->type == ESP_A2D_MCT_M24) {
-        int sample_rate = 16000;
-        if (mcc->cie.m24_info.samp_freq2 & ESP_A2D_M24_CIE_SF2_96K) {
-            sample_rate = 96000;
-        } else if (mcc->cie.m24_info.samp_freq2 & ESP_A2D_M24_CIE_SF2_88K) {
-            sample_rate = 88200;
-        } else if (mcc->cie.m24_info.samp_freq2 & ESP_A2D_M24_CIE_SF2_64K) {
-            sample_rate = 64000;
-        } else if (mcc->cie.m24_info.samp_freq2 & ESP_A2D_M24_CIE_SF2_48K) {
-            sample_rate = 48000;
-        } else if (mcc->cie.m24_info.samp_freq1 & ESP_A2D_M24_CIE_SF1_44K) {
-            sample_rate = 44100;
-        } else if (mcc->cie.m24_info.samp_freq1 & ESP_A2D_M24_CIE_SF1_32K) {
-            sample_rate = 32000;
-        } else if (mcc->cie.m24_info.samp_freq1 & ESP_A2D_M24_CIE_SF1_24K) {
-            sample_rate = 24000;
-        } else if (mcc->cie.m24_info.samp_freq1 & ESP_A2D_M24_CIE_SF1_22K) {
-            sample_rate = 22050;
-        } else if (mcc->cie.m24_info.samp_freq1 & ESP_A2D_M24_CIE_SF1_16K) {
-            sample_rate = 16000;
-        } else if (mcc->cie.m24_info.samp_freq1 & ESP_A2D_M24_CIE_SF1_12K) {
-            sample_rate = 12000;
-        } else if (mcc->cie.m24_info.samp_freq1 & ESP_A2D_M24_CIE_SF1_11K) {
-            sample_rate = 11025;
-        } else if (mcc->cie.m24_info.samp_freq1 & ESP_A2D_M24_CIE_SF1_8K) {
-            sample_rate = 8000;
-        }
-
-        i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate * 2u);
-        ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_i2s_cb.tx_chan, &clk_cfg));
-        s_i2s_cb.sample_rate = sample_rate;
-        ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "Audio player configured, sample rate: %d", sample_rate);
+        rate_44100 = mcc->cie.m24_info.samp_freq1 & ESP_A2D_M24_CIE_SF1_44K;
+        rate_48000 = mcc->cie.m24_info.samp_freq2 & ESP_A2D_M24_CIE_SF2_48K;
+    } else {
+        return;
+    }
+    if (!rate_44100 && !rate_48000) {
+        return;
     }
 
-    /* Configuration can also arrive while the connection is already active. */
+    const uint32_t sample_rate = rate_48000 ? 48000 : 44100;
+    if (sample_rate == s_i2s_cb.sample_rate) {
+        return;
+    }
+
+    const bool was_enabled = s_i2s_cb.chan_st == CHANNEL_STATUS_ENABLED;
+    audio_sink_srv_stop();
+    i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate * 2u);
+    ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_i2s_cb.tx_chan, &clk_cfg));
+    s_i2s_cb.sample_rate = sample_rate;
+    ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "Audio player configured, sample rate: %" PRIu32, sample_rate);
     if (was_enabled) {
         audio_sink_srv_start();
     }

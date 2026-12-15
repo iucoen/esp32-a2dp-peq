@@ -186,6 +186,12 @@ static esp_audio_err_t bt_app_audio_decoder_apply_mcc(const esp_a2d_mcc_t *mcc)
 
     const int sample_rate = bt_app_mcc_get_sample_rate(mcc);
     const int channels = bt_app_mcc_get_channel_count(mcc);
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+    if (sample_rate != 44100 && sample_rate != 48000) {
+        ESP_LOGW(BT_AV_TAG, "Unsupported A2DP rate for S/PDIF: %d Hz", sample_rate);
+        return ESP_AUDIO_ERR_FAIL;
+    }
+#endif
 
     if (mcc->type == ESP_A2D_MCT_SBC) {
         esp_sbc_dec_cfg_t sbc_cfg = ESP_SBC_DEC_CONFIG_DEFAULT();
@@ -413,9 +419,7 @@ static void bt_app_register_a2dp_sink_seps(void)
 
     esp_a2d_mcc_t mcc_sbc = {0};
     mcc_sbc.type = ESP_A2D_MCT_SBC;
-    mcc_sbc.cie.sbc_info.samp_freq = ESP_A2D_SBC_CIE_SF_16K |
-                                     ESP_A2D_SBC_CIE_SF_32K |
-                                     ESP_A2D_SBC_CIE_SF_44K |
+    mcc_sbc.cie.sbc_info.samp_freq = ESP_A2D_SBC_CIE_SF_44K |
                                      ESP_A2D_SBC_CIE_SF_48K;
     mcc_sbc.cie.sbc_info.ch_mode = ESP_A2D_SBC_CIE_CH_MODE_MONO |
                                    ESP_A2D_SBC_CIE_CH_MODE_DUAL_CHANNEL |
