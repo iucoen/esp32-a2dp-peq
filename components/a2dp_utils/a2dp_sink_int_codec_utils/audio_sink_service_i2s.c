@@ -31,9 +31,9 @@ typedef struct __attribute__((aligned(4), may_alias)) {
 } pcm_frame_t;
 _Static_assert(RINGBUF_HIGHEST_WATER_LEVEL % sizeof(pcm_frame_t) == 0,
                "PCM ring capacity must preserve stereo-frame alignment");
-/* ESP-IDF task stack sizes are in bytes. Keep the tested allocation by default. */
+/* Playback with EQ and a profile switch used 1176 bytes on ESP32. */
 #ifndef SPDIF_WRITER_STACK_BYTES
-#define SPDIF_WRITER_STACK_BYTES (8 * 1024)
+#define SPDIF_WRITER_STACK_BYTES (2 * 1024)
 #endif
 #ifndef SPDIF_OUTPUT_PIN
 #define SPDIF_OUTPUT_PIN CONFIG_EXAMPLE_I2S_DATA_PIN
@@ -92,10 +92,12 @@ static void report_compute(void)
     vRingbufferGetInfo(s_i2s_cb.ringbuf, NULL, NULL, NULL, NULL, &bytes);
     ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG,
              "Writer compute: avg=%" PRIu32 ".%" PRIu32 "%% peak=%" PRIu32 ".%" PRIu32
-             "%% PCM=%u samples underflows=%" PRIu32 " overflows=%" PRIu32 " dropped=%" PRIu32 " samples",
+             "%% PCM=%u samples underflows=%" PRIu32 " overflows=%" PRIu32 " dropped=%" PRIu32
+             " samples stack_free_min=%u B",
              avg / 10, avg % 10, peak / 10, peak % 10,
              (unsigned)(bytes / sizeof(pcm_frame_t)), s_pcm_underflows,
-             atomic_exchange(&s_pcm_overflows, 0), atomic_exchange(&s_pcm_dropped_frames, 0));
+             atomic_exchange(&s_pcm_overflows, 0), atomic_exchange(&s_pcm_dropped_frames, 0),
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
     s_compute_cycles = s_compute_frames = 0;
     s_peak_cycles_per_frame = s_pcm_underflows = 0;
     s_last_compute_report = now;

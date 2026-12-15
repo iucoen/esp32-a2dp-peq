@@ -38,7 +38,7 @@
 #endif
 
 #define BT_A2DP_RAW_Q_DEPTH           24
-#define BT_A2DP_DECODE_TASK_STACK     4096
+#define BT_A2DP_DECODE_TASK_STACK     (2 * 1024)
 #ifndef BT_A2DP_DECODE_TASK_PRIO
 #define BT_A2DP_DECODE_TASK_PRIO      (tskIDLE_PRIORITY + 5)
 #endif
@@ -354,6 +354,7 @@ static void bt_app_a2d_raw_audio_task(void *arg)
         return;
     }
 
+    int64_t last_stack_report = esp_timer_get_time();
     for (;;) {
         xQueueReceive(s_a2dp_raw_q, &audio_buf, portMAX_DELAY);
 
@@ -403,6 +404,13 @@ static void bt_app_a2d_raw_audio_task(void *arg)
 
         esp_a2d_audio_buff_free(audio_buf);
         xSemaphoreGive(s_a2dp_raw_mux);
+
+        const int64_t now = esp_timer_get_time();
+        if (now - last_stack_report >= 5000000) {
+            ESP_LOGI(BT_AV_TAG, "Decoder stack_free_min=%u B",
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
+            last_stack_report = now;
+        }
     }
 }
 
