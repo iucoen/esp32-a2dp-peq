@@ -23,8 +23,7 @@
 
 #if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S)
 
-/* Decoder PCM is 16-bit; S/PDIF always carries a 24-bit payload. */
-#define PCM_BYTES 2
+/* The decoder task supplies 16-bit stereo PCM. */
 #define SPDIF_CHUNK_FRAMES 64
 typedef struct __attribute__((aligned(4), may_alias)) {
     int16_t left, right;
@@ -49,7 +48,6 @@ typedef struct {
     RingbufHandle_t ringbuf;          /* handle of ringbuffer */
     SemaphoreHandle_t write_semaphore;/* handle of write semaphore */
     uint32_t sample_rate;
-    unsigned input_channels;
     uint16_t ringbuffer_mode;         /* ringbuffer mode */
 } audio_sink_srv_i2s_cb_t;
 
@@ -197,11 +195,6 @@ static inline void spdif_frame(uint32_t *dst, int32_t left, int32_t right)
     if (++s_block_frame == 192) s_block_frame = 0;
 }
 
-static inline int16_t pcm16(const uint8_t *p)
-{
-    return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
-}
-
 /* A short write is retried without advancing the encoder again. */
 static bool spdif_send(const uint32_t *buf, size_t size)
 {
@@ -220,7 +213,7 @@ static bool spdif_send(const uint32_t *buf, size_t size)
     return true;
 }
 
-/* The PCM ringbuffer contains aligned stereo frames at every input channel count. */
+/* The PCM ringbuffer contains aligned stereo frames. */
 static bool spdif_write_pcm_impl(const pcm_frame_t *data, size_t frames)
 {
     static uint32_t out[SPDIF_CHUNK_FRAMES * 4]; /* sole writer owns this buffer; keep off task stack */
@@ -319,7 +312,6 @@ void audio_sink_srv_open(void)
     chan_cfg.dma_frame_num = chan_cfg.dma_frame_num <= 255 ?
                              chan_cfg.dma_frame_num * 2 : 510;
     s_i2s_cb.sample_rate = 44100;
-    s_i2s_cb.input_channels = 2;
     s_encoder_rate = 0;
     s_block_frame = 0;
     i2s_std_config_t std_cfg = {
@@ -424,7 +416,6 @@ void audio_sink_srv_codec_info_update(esp_a2d_mcc_t *mcc)
 
     if (mcc->type == ESP_A2D_MCT_SBC) {
         int sample_rate = 16000;
-        int ch_count = 2;
         if (mcc->cie.sbc_info.samp_freq & ESP_A2D_SBC_CIE_SF_32K) {
             sample_rate = 32000;
         } else if (mcc->cie.sbc_info.samp_freq & ESP_A2D_SBC_CIE_SF_44K) {
@@ -433,18 +424,12 @@ void audio_sink_srv_codec_info_update(esp_a2d_mcc_t *mcc)
             sample_rate = 48000;
         }
 
-        if (mcc->cie.sbc_info.ch_mode & ESP_A2D_SBC_CIE_CH_MODE_MONO) {
-            ch_count = 1;
-        }
         i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate * 2u);
         ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_i2s_cb.tx_chan, &clk_cfg));
-        /* The output remains 32-bit stereo even for mono decoder input. */
         s_i2s_cb.sample_rate = sample_rate;
-        s_i2s_cb.input_channels = ch_count;
         ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "Audio player configured, sample rate: %d", sample_rate);
     } else if (mcc->type == ESP_A2D_MCT_M24) {
         int sample_rate = 16000;
-        int ch_count = 2;
         if (mcc->cie.m24_info.samp_freq2 & ESP_A2D_M24_CIE_SF2_96K) {
             sample_rate = 96000;
         } else if (mcc->cie.m24_info.samp_freq2 & ESP_A2D_M24_CIE_SF2_88K) {
@@ -471,14 +456,9 @@ void audio_sink_srv_codec_info_update(esp_a2d_mcc_t *mcc)
             sample_rate = 8000;
         }
 
-        if (mcc->cie.m24_info.ch & ESP_A2D_M24_CIE_CH_1) {
-            ch_count = 1;
-        }
         i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate * 2u);
         ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_i2s_cb.tx_chan, &clk_cfg));
-        /* The output remains 32-bit stereo even for mono decoder input. */
         s_i2s_cb.sample_rate = sample_rate;
-        s_i2s_cb.input_channels = ch_count;
         ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "Audio player configured, sample rate: %d", sample_rate);
     }
 
@@ -527,32 +507,11 @@ static size_t enqueue_pcm(const void *data, size_t frames)
 size_t audio_sink_srv_data_output(const uint8_t *data, size_t size)
 {
     if (s_i2s_cb.ringbuf == NULL) return 0;
-    const size_t frame_bytes = s_i2s_cb.input_channels * PCM_BYTES;
-    if (size % frame_bytes) {
+    if (size % sizeof(pcm_frame_t)) {
         ESP_LOGE(AUDIO_SNK_SRV_I2S_TAG, "PCM write is not a whole number of frames: %u bytes", (unsigned)size);
         return 0;
     }
-    const size_t frames = size / frame_bytes;
-    if (s_i2s_cb.input_channels == 2)
-        return enqueue_pcm(data, frames) * frame_bytes;
-
-    /* Keep conversion storage off the decoder stack; its sole producer owns it. */
-    static pcm_frame_t stereo[256];
-    size_t accepted = 0;
-    while (accepted < frames) {
-        size_t count = frames - accepted;
-        if (count > sizeof(stereo) / sizeof(stereo[0])) count = sizeof(stereo) / sizeof(stereo[0]);
-        for (size_t i = 0; i < count; ++i) {
-            int16_t sample = pcm16(data + (accepted + i) * PCM_BYTES);
-            stereo[i] = (pcm_frame_t){sample, sample};
-        }
-        if (!enqueue_pcm(stereo, count)) {
-            atomic_fetch_add(&s_pcm_dropped_frames, frames - accepted - count);
-            break;
-        }
-        accepted += count;
-    }
-    return accepted * frame_bytes;
+    return enqueue_pcm(data, size / sizeof(pcm_frame_t)) * sizeof(pcm_frame_t);
 }
 
 #endif /* defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S) */

@@ -45,6 +45,9 @@ static bool s_a2dp_raw_started;
 static uint32_t s_a2dp_raw_pkt_cnt;
 static esp_audio_dec_handle_t s_dec_hdl;
 static bool s_dec_opened;
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+static unsigned s_pcm_channels;
+#endif
 /* device name */
 static const char local_device_name[] = CONFIG_EXAMPLE_LOCAL_DEVICE_NAME;
 
@@ -156,6 +159,9 @@ static int bt_app_mcc_get_channel_count(const esp_a2d_mcc_t *mcc)
 
 static void bt_app_audio_decoder_close(void)
 {
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+    s_pcm_channels = 0;
+#endif
     if (!s_dec_opened) {
         return;
     }
@@ -178,10 +184,13 @@ static esp_audio_err_t bt_app_audio_decoder_apply_mcc(const esp_a2d_mcc_t *mcc)
 
     bt_app_audio_decoder_close();
 
+    const int sample_rate = bt_app_mcc_get_sample_rate(mcc);
+    const int channels = bt_app_mcc_get_channel_count(mcc);
+
     if (mcc->type == ESP_A2D_MCT_SBC) {
         esp_sbc_dec_cfg_t sbc_cfg = ESP_SBC_DEC_CONFIG_DEFAULT();
         sbc_cfg.sbc_mode = ESP_SBC_MODE_STD;
-        sbc_cfg.ch_num = bt_app_mcc_get_channel_count(mcc);
+        sbc_cfg.ch_num = channels;
         sbc_cfg.enable_plc = true;
 
         esp_audio_dec_cfg_t dec_cfg = {
@@ -196,12 +205,11 @@ static esp_audio_err_t bt_app_audio_decoder_apply_mcc(const esp_a2d_mcc_t *mcc)
             ESP_LOGE(BT_AV_TAG, "esp_audio_dec_open (SBC) failed: %d", ret);
             return ret;
         }
-        ESP_LOGI(BT_AV_TAG, "SBC decoder open: %" PRIu32 " Hz, %d ch",
-                 (uint32_t)bt_app_mcc_get_sample_rate(mcc), sbc_cfg.ch_num);
+        ESP_LOGI(BT_AV_TAG, "SBC decoder open: %d Hz, %d ch", sample_rate, channels);
     } else {
         esp_aac_dec_cfg_t aac_cfg = ESP_AAC_DEC_CONFIG_DEFAULT();
-        aac_cfg.sample_rate = bt_app_mcc_get_sample_rate(mcc);
-        aac_cfg.channel = bt_app_mcc_get_channel_count(mcc);
+        aac_cfg.sample_rate = sample_rate;
+        aac_cfg.channel = channels;
         aac_cfg.bits_per_sample = ESP_AUDIO_BIT16;
         aac_cfg.no_adts_header = true;
         aac_cfg.aac_plus_enable = false;
@@ -222,8 +230,50 @@ static esp_audio_err_t bt_app_audio_decoder_apply_mcc(const esp_a2d_mcc_t *mcc)
                  (uint32_t)aac_cfg.sample_rate, aac_cfg.channel, aac_cfg.aac_plus_enable);
     }
 
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+    s_pcm_channels = channels;
+#endif
     s_dec_opened = true;
     return ESP_AUDIO_ERR_OK;
+}
+
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+static void bt_app_spdif_pcm_output(const int16_t *samples, size_t frames)
+{
+    if (s_pcm_channels == 2) {
+        audio_sink_srv_data_output((const uint8_t *)samples, frames * 2 * sizeof(*samples));
+        return;
+    }
+
+    static int16_t stereo[256][2];
+    while (frames) {
+        const size_t capacity = sizeof(stereo) / sizeof(stereo[0]);
+        const size_t count = frames < capacity ? frames : capacity;
+        for (size_t i = 0; i < count; ++i) {
+            stereo[i][0] = stereo[i][1] = samples[i];
+        }
+        audio_sink_srv_data_output((const uint8_t *)stereo, count * sizeof(stereo[0]));
+        samples += count;
+        frames -= count;
+    }
+}
+#endif
+
+static void bt_app_decoded_pcm_output(const uint8_t *data, size_t bytes)
+{
+    if (!bytes) {
+        return;
+    }
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+    const size_t frame_bytes = s_pcm_channels * sizeof(int16_t);
+    if (bytes % frame_bytes) {
+        ESP_LOGE(BT_AV_TAG, "Decoder output is not a whole number of PCM frames");
+        return;
+    }
+    bt_app_spdif_pcm_output((const int16_t *)data, bytes / frame_bytes);
+#else
+    audio_sink_srv_data_output(data, bytes);
+#endif
 }
 
 static void bt_app_a2d_raw_audio_task(void *arg)
@@ -279,7 +329,7 @@ static void bt_app_a2d_raw_audio_task(void *arg)
                 ESP_LOGW(BT_AV_TAG, "Decoder made no valid input progress");
                 break;
             }
-            audio_sink_srv_data_output(out_frame.buffer, out_frame.decoded_size);
+            bt_app_decoded_pcm_output(out_frame.buffer, out_frame.decoded_size);
             in_raw.buffer += in_raw.consumed;
             in_raw.len -= in_raw.consumed;
         }
