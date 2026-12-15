@@ -16,6 +16,7 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_ipc.h"
 #include "esp_bt_device.h"
 #include "esp_gap_bt_api.h"
 #include "esp_a2dp_api.h"
@@ -760,6 +761,88 @@ static void bt_av_hdl_stack_evt(uint16_t event, void *p_param)
  * MAIN ENTRY POINT
  ******************************/
 
+#if defined(CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER) && !CONFIG_FREERTOS_SMP && \
+    (CONFIG_FREERTOS_NUMBER_OF_CORES == 1 || defined(CONFIG_ESP_IPC_ENABLE))
+#define REPORT_CPU_HEADROOM 1
+
+typedef struct {
+    configRUN_TIME_COUNTER_TYPE idle_us;
+    int64_t time_us;
+} cpu_idle_sample_t;
+
+static cpu_idle_sample_t s_previous_idle[CONFIG_FREERTOS_NUMBER_OF_CORES];
+
+static void sample_cpu_idle(void *arg)
+{
+    cpu_idle_sample_t *sample = arg;
+    sample->idle_us = ulTaskGetIdleRunTimeCounter();
+    sample->time_us = esp_timer_get_time();
+}
+
+static void report_cpu_headroom(uint16_t event, void *arg)
+{
+    cpu_idle_sample_t current[CONFIG_FREERTOS_NUMBER_OF_CORES];
+    unsigned idle_tenths[CONFIG_FREERTOS_NUMBER_OF_CORES];
+
+    for (unsigned core = 0; core < CONFIG_FREERTOS_NUMBER_OF_CORES; ++core) {
+#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
+        if (core != xPortGetCoreID()) {
+            /* Scheduling the IPC callback accounts for any active idle slice. */
+            if (esp_ipc_call_blocking(core, sample_cpu_idle, &current[core]) != ESP_OK) {
+                return;
+            }
+            continue;
+        }
+#endif
+        sample_cpu_idle(&current[core]);
+    }
+
+    if (s_previous_idle[0].time_us) {
+        for (unsigned core = 0; core < CONFIG_FREERTOS_NUMBER_OF_CORES; ++core) {
+            const uint64_t elapsed = current[core].time_us - s_previous_idle[core].time_us;
+            const uint64_t idle = current[core].idle_us - s_previous_idle[core].idle_us;
+            idle_tenths[core] = idle >= elapsed ? 1000u : idle * 1000u / elapsed;
+        }
+#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
+        ESP_LOGI(BT_AV_TAG, "CPU free: core 0=%u.%u%% core 1=%u.%u%%",
+                 idle_tenths[0] / 10, idle_tenths[0] % 10,
+                 idle_tenths[1] / 10, idle_tenths[1] % 10);
+#else
+        ESP_LOGI(BT_AV_TAG, "CPU free: core 0=%u.%u%%",
+                 idle_tenths[0] / 10, idle_tenths[0] % 10);
+#endif
+    }
+    memcpy(s_previous_idle, current, sizeof(s_previous_idle));
+}
+
+static void queue_cpu_headroom_report(void *arg)
+{
+    bt_app_work_dispatch(report_cpu_headroom, 0, NULL, 0, NULL, NULL);
+}
+
+static void start_cpu_headroom_log(void)
+{
+    const esp_timer_create_args_t args = {
+        .callback = queue_cpu_headroom_report,
+        .name = "cpu_headroom",
+        .skip_unhandled_events = true,
+    };
+    esp_timer_handle_t timer;
+    esp_err_t err = esp_timer_create(&args, &timer);
+    if (err == ESP_OK) {
+        err = esp_timer_start_periodic(timer, 5000000);
+        if (err == ESP_OK) {
+            queue_cpu_headroom_report(NULL);
+        } else {
+            esp_timer_delete(timer);
+        }
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(BT_AV_TAG, "CPU headroom timer failed: %s", esp_err_to_name(err));
+    }
+}
+#endif
+
 void app_main(void)
 {
     s_a2dp_raw_mux = xSemaphoreCreateMutex();
@@ -770,4 +853,7 @@ void app_main(void)
     bt_app_task_start_up();
     /* bluetooth device name, connection mode and profile set up */
     bt_app_work_dispatch(bt_av_hdl_stack_evt, BT_APP_EVT_STACK_UP, NULL, 0, NULL, NULL);
+#ifdef REPORT_CPU_HEADROOM
+    start_cpu_headroom_log();
+#endif
 }
