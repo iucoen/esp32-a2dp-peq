@@ -1,24 +1,25 @@
-# Bluetooth A2DP to S/PDIF (AAC/SBC)
+# Bluetooth A2DP to S/PDIF or I²S (AAC/SBC)
 
 | Supported Targets | ESP32 | ESP32-S31 |
 | ----------------- | ----- | --------- |
 
 Bluetooth audio receiver with software SBC/AAC-LC decoding, 24-bit stereo
-S/PDIF output, AVRCP volume control, and BLE-controlled parametric EQ.
+S/PDIF or 32-bit stereo I²S output, AVRCP volume control, and BLE-controlled
+parametric EQ.
 
 The Bluedroid external-codec path delivers encoded media through
 `esp_a2d_sink_register_audio_data_callback()`. The application decodes it with
 [esp_audio_codec](https://components.espressif.com/components/espressif/esp_audio_codec)
 and converts it to 44.1 kHz stereo PCM before writing it to the PCM ring. The
-output task applies volume and EQ, then encodes the samples as S/PDIF. The ESP32's I2S
-peripheral clocks the encoded S/PDIF waveform out through a single GPIO.
+output task applies volume and EQ. The ESP32's I²S peripheral transmits the PCM
+over three-wire I²S or clocks the encoded S/PDIF waveform out through one GPIO.
 
 ## Required components
 
 - [bt_app_core_utils](components/bt_app_core_utils)
 - [bredr_app_common_utils](components/bredr_app_common_utils)
 - [a2dp_sink_int_codec_utils](components/a2dp_utils/a2dp_sink_int_codec_utils),
-  including the S/PDIF output and EQ implementation
+  including the digital output and EQ implementation
 - ESP-IDF's common `a2dp_sink_common_utils` and `a2dp_sink_ext_codec_utils`
 - [espressif/esp_audio_codec](https://components.espressif.com/components/espressif/esp_audio_codec)
 
@@ -57,6 +58,19 @@ Connect the RCA socket to the receiving device's coaxial S/PDIF input with a
 75-ohm coaxial cable. Only the signal GPIO and ground are connected; LRCK/WS
 and BCK pins are unused.
 
+### I²S wiring
+
+Connect the following pins to a DAC that accepts 44.1 kHz stereo with 32-bit
+Philips I²S slots. Connect ESP32 ground to DAC ground as well.
+
+| ESP32 GPIO | DAC input |
+| --- | --- |
+| 21 | BCLK (bit clock) |
+| 22 | LRCLK / WS (word select) |
+| 23 | DIN (serial data) |
+
+The ESP32 supplies both clocks. MCLK is unused.
+
 ### Configure the project
 
 ```sh
@@ -65,10 +79,10 @@ idf.py menuconfig
 
 Under **A2DP Sink Internal Codec Example Configuration**:
 
-- Select **3.3 V S/PDIF**.
-- Set **S/PDIF output GPIO** (`CONFIG_EXAMPLE_I2S_DATA_PIN`) to **23**, or another
-  suitable output GPIO, and use that pin in the circuit above.
-- Clock pins are unused and have no menuconfig settings.
+- Choose **3.3 V S/PDIF** (the default) or **Three-wire I2S** under
+  **A2DP Sink Output**.
+- **Audio output data GPIO** defaults to 23 in either mode. The clock GPIO
+  settings appear when **Three-wire I2S** is selected.
 
 Under **A2DP Example Configuration**, configure the Bluetooth device name and
 select Headphones, Hi-Fi Audio, or Speakers as the advertised device type.
@@ -139,7 +153,7 @@ The receiver exposes BLE control alongside Classic A2DP, with eight saved profil
 and one temporary RAM working profile. Firmware supports twenty stereo biquads;
 the [macOS](tools/macos-peq/README.md) and [Linux](tools/linux-peq/README.md) apps
 limit editing to **10 bands**.
-All profiles are designed for **44.1 kHz**. With S/PDIF output, 48 kHz audio is
+All profiles are designed for **44.1 kHz**. With S/PDIF or I²S output, 48 kHz audio is
 resampled to 44.1 kHz so it uses the same preamp, biquads, and AVRCP volume as
 native 44.1 kHz audio.
 
@@ -217,7 +231,8 @@ both mono and stereo input. The writer reads aligned frames directly.
 
 ```
 16-bit PCM -> combined preamp/volume gain -> signed 32-bit PCM
-           -> Q2.30 biquads -> restore Q1.31 -> truncate to 24 bits -> S/PDIF
+           -> Q2.30 biquads -> restore Q1.31 -> 32-bit I²S
+                                             -> truncate to 24 bits -> S/PDIF
 ```
 
 Both gains have denominator 65536. Their product is rounded back to a 16-bit

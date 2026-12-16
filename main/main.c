@@ -33,7 +33,7 @@
 #include "audio_sink_service.h"
 #include "audio_eq.h"
 
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
 #include "esp_cpu.h"
 #include "resample_48k.h"
 #endif
@@ -51,7 +51,7 @@ static bool s_a2dp_raw_started;
 static uint32_t s_a2dp_raw_pkt_cnt;
 static esp_audio_dec_handle_t s_dec_hdl;
 static bool s_dec_opened;
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
 static unsigned s_pcm_channels;
 static bool s_resample_enabled;
 static struct {
@@ -172,7 +172,7 @@ static int bt_app_mcc_get_channel_count(const esp_a2d_mcc_t *mcc)
 
 static void bt_app_audio_decoder_close(void)
 {
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
     s_pcm_channels = 0;
     s_resample_enabled = false;
     resample_48k_reset();
@@ -202,9 +202,9 @@ static esp_audio_err_t bt_app_audio_decoder_apply_mcc(const esp_a2d_mcc_t *mcc)
 
     const int sample_rate = bt_app_mcc_get_sample_rate(mcc);
     const int channels = bt_app_mcc_get_channel_count(mcc);
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
     if (sample_rate != 44100 && sample_rate != 48000) {
-        ESP_LOGW(BT_AV_TAG, "Unsupported A2DP rate for S/PDIF: %d Hz", sample_rate);
+        ESP_LOGW(BT_AV_TAG, "Unsupported A2DP rate for digital output: %d Hz", sample_rate);
         return ESP_AUDIO_ERR_FAIL;
     }
 #endif
@@ -252,7 +252,7 @@ static esp_audio_err_t bt_app_audio_decoder_apply_mcc(const esp_a2d_mcc_t *mcc)
                  (uint32_t)aac_cfg.sample_rate, aac_cfg.channel, aac_cfg.aac_plus_enable);
     }
 
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
     s_pcm_channels = channels;
     s_resample_enabled = sample_rate == 48000;
     if (s_resample_enabled) {
@@ -263,7 +263,7 @@ static esp_audio_err_t bt_app_audio_decoder_apply_mcc(const esp_a2d_mcc_t *mcc)
     return ESP_AUDIO_ERR_OK;
 }
 
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
 static void bt_app_resample_block_done(void)
 {
     const uint32_t cycles = s_resample_compute.block_cycles;
@@ -288,7 +288,7 @@ static void bt_app_resample_block_done(void)
     memset(&s_resample_compute, 0, sizeof(s_resample_compute));
 }
 
-static void bt_app_spdif_pcm_output(const int16_t *samples, size_t frames)
+static void bt_app_digital_pcm_output(const int16_t *samples, size_t frames)
 {
     if (s_pcm_channels == 2) {
         audio_sink_srv_data_output((const uint8_t *)samples, frames * 2 * sizeof(*samples));
@@ -315,7 +315,7 @@ static void bt_app_decoded_pcm_output(const uint8_t *data, size_t bytes)
     if (!bytes) {
         return;
     }
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
     const size_t frame_bytes = s_pcm_channels * sizeof(int16_t);
     if (bytes % frame_bytes) {
         ESP_LOGE(BT_AV_TAG, "Decoder output is not a whole number of PCM frames");
@@ -324,7 +324,7 @@ static void bt_app_decoded_pcm_output(const uint8_t *data, size_t bytes)
     const int16_t *input = (const int16_t *)data;
     size_t frames = bytes / frame_bytes;
     if (!s_resample_enabled) {
-        bt_app_spdif_pcm_output(input, frames);
+        bt_app_digital_pcm_output(input, frames);
         return;
     }
     while (frames) {
@@ -334,7 +334,7 @@ static void bt_app_decoded_pcm_output(const uint8_t *data, size_t bytes)
         s_resample_compute.block_cycles += esp_cpu_get_cycle_count() - start;
         if (output) {
             bt_app_resample_block_done();
-            bt_app_spdif_pcm_output(output, RESAMPLE_48K_OUTPUT_FRAMES);
+            bt_app_digital_pcm_output(output, RESAMPLE_48K_OUTPUT_FRAMES);
         }
         input += consumed * s_pcm_channels;
         frames -= consumed;
@@ -710,7 +710,7 @@ static void bt_app_avrc_tg_cb(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param
     if (event == ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT) {
         s_volume = param->set_abs_vol.volume & 0x7f;
         uint16_t gain = volume_gain(s_volume);
-#if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S)
+#if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL)
         audio_sink_srv_set_gain(gain);
 #endif
         ESP_LOGI(BT_AV_TAG, "Volume requested: %u, linear gain: (%u/65536)", s_volume, gain);

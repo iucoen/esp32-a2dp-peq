@@ -1,9 +1,9 @@
 menu "A2DP Sink Internal Codec Example Configuration"
     choice EXAMPLE_A2DP_SINK_OUTPUT
         prompt "A2DP Sink Output"
-        default EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+        default EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
         help
-            Select 3.3 V S/PDIF, internal DAC, or idle output.
+            Select 3.3 V S/PDIF, three-wire I2S, internal DAC, or idle output.
 
         config EXAMPLE_A2DP_SINK_OUTPUT_INTERNAL_DAC
             depends on IDF_TARGET_ESP32
@@ -13,13 +13,19 @@ menu "A2DP Sink Internal Codec Example Configuration"
                 note that DAC_DMA_AUTO_16BIT_ALIGN should be turned off
                 because the audio data are already 16-bit width
 
-        config EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+        config EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
             bool "3.3 V S/PDIF"
             help
                 Generate a 3.3 V logic-level, 24-bit stereo S/PDIF stream
                 on one GPIO using the I2S peripheral. Feed a compatible
                 TOSLINK transmitter or the coaxial output circuit in README.md.
                 No external clock pins are needed.
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_I2S
+            bool "Three-wire I2S"
+            help
+                Output 44.1 kHz stereo PCM in 32-bit Philips I2S format.
+                The ESP32 drives bit clock, word select, and serial data.
 
         config EXAMPLE_A2DP_SINK_OUTPUT_IDLE
             bool "Idle Output"
@@ -28,12 +34,25 @@ menu "A2DP Sink Internal Codec Example Configuration"
 
     endchoice
 
+    config EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
+        bool
+        default y if EXAMPLE_A2DP_SINK_OUTPUT_SPDIF || EXAMPLE_A2DP_SINK_OUTPUT_I2S
+
+    config EXAMPLE_I2S_BCK_PIN
+        int "I2S bit clock (BCLK) GPIO"
+        default 21
+        depends on EXAMPLE_A2DP_SINK_OUTPUT_I2S
+
+    config EXAMPLE_I2S_LRCK_PIN
+        int "I2S word select (LRCLK/WS) GPIO"
+        default 22
+        depends on EXAMPLE_A2DP_SINK_OUTPUT_I2S
+
     config EXAMPLE_I2S_DATA_PIN
-        int "S/PDIF output GPIO"
+        int "Audio output data GPIO"
         default 23
-        depends on EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S
+        depends on EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
         help
-            GPIO carrying the 3.3 V encoded S/PDIF signal. Connect it to a
-            compatible TOSLINK transmitter or the coaxial circuit in README.md.
+            GPIO for the encoded S/PDIF signal or I2S serial data (DOUT).
 
 endmenu

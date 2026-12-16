@@ -21,22 +21,30 @@
 #include "audio_sink_service.h"
 #include "audio_eq.h"
 
-#if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S)
+#if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL)
 
 /* The decoder task supplies 16-bit stereo PCM at 44.1 kHz. */
-#define SPDIF_PCM_RATE 44100
-#define SPDIF_CHUNK_FRAMES 64
+#define PCM_RATE 44100
+#define OUTPUT_CHUNK_FRAMES 64
+#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
+#define OUTPUT_NAME "S/PDIF"
+#define OUTPUT_WORDS_PER_FRAME 4
+#else
+#define OUTPUT_NAME "I2S"
+#define OUTPUT_WORDS_PER_FRAME 2
+_Static_assert(CONFIG_EXAMPLE_I2S_BCK_PIN != CONFIG_EXAMPLE_I2S_LRCK_PIN &&
+               CONFIG_EXAMPLE_I2S_BCK_PIN != CONFIG_EXAMPLE_I2S_DATA_PIN &&
+               CONFIG_EXAMPLE_I2S_LRCK_PIN != CONFIG_EXAMPLE_I2S_DATA_PIN,
+               "I2S requires distinct GPIOs for BCLK, WS, and DOUT");
+#endif
 typedef struct __attribute__((aligned(4), may_alias)) {
     int16_t left, right;
 } pcm_frame_t;
 _Static_assert(RINGBUF_HIGHEST_WATER_LEVEL % sizeof(pcm_frame_t) == 0,
                "PCM ring capacity must preserve stereo-frame alignment");
 /* Playback with EQ and a profile switch used 1176 bytes on ESP32. */
-#ifndef SPDIF_WRITER_STACK_BYTES
-#define SPDIF_WRITER_STACK_BYTES (2 * 1024)
-#endif
-#ifndef SPDIF_OUTPUT_PIN
-#define SPDIF_OUTPUT_PIN CONFIG_EXAMPLE_I2S_DATA_PIN
+#ifndef AUDIO_WRITER_STACK_BYTES
+#define AUDIO_WRITER_STACK_BYTES (2 * 1024)
 #endif
 
 /* log tag */
@@ -86,8 +94,8 @@ static void report_compute(void)
     int64_t now = esp_timer_get_time();
     if (now - s_last_compute_report < 5000000 || !s_compute_frames) return;
     const uint64_t hz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * UINT64_C(1000000);
-    uint32_t avg = s_compute_cycles * SPDIF_PCM_RATE * 1000 / (s_compute_frames * hz);
-    uint32_t peak = (uint64_t)s_peak_cycles_per_frame * SPDIF_PCM_RATE * 1000 / hz;
+    uint32_t avg = s_compute_cycles * PCM_RATE * 1000 / (s_compute_frames * hz);
+    uint32_t peak = (uint64_t)s_peak_cycles_per_frame * PCM_RATE * 1000 / hz;
     size_t bytes = 0;
     vRingbufferGetInfo(s_i2s_cb.ringbuf, NULL, NULL, NULL, NULL, &bytes);
     ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG,
@@ -109,7 +117,8 @@ void audio_sink_srv_set_gain(uint16_t gain)
     atomic_store_explicit(&s_gain, gain, memory_order_relaxed);
 }
 
-/* Owned by the original writer task; reset when a new service is opened. */
+#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
+/* Owned by the writer task; reset when a new service is opened. */
 static unsigned s_block_frame;
 
 /* BMC table adapted from the supplied public-domain/CC0 spdif.c. */
@@ -178,9 +187,10 @@ static inline void spdif_frame(uint32_t *dst, int32_t left, int32_t right)
     spdif_subframe(dst + 2, right, s_block_frame, true);
     if (++s_block_frame == 192) s_block_frame = 0;
 }
+#endif
 
-/* A short write is retried without advancing the encoder again. */
-static bool spdif_send(const uint32_t *buf, size_t size)
+/* A short write is retried from the remaining bytes. */
+static bool send_output(const uint32_t *buf, size_t size)
 {
     const uint8_t *p = (const uint8_t *)buf;
     while (size) {
@@ -190,7 +200,7 @@ static bool spdif_send(const uint32_t *buf, size_t size)
         p += written;
         size -= written;
         if ((err != ESP_OK && err != ESP_ERR_TIMEOUT) || !written) {
-            ESP_LOGW(AUDIO_SNK_SRV_I2S_TAG, "S/PDIF write failed: %s", esp_err_to_name(err));
+            ESP_LOGW(AUDIO_SNK_SRV_I2S_TAG, OUTPUT_NAME " write failed: %s", esp_err_to_name(err));
             return false;
         }
     }
@@ -198,40 +208,50 @@ static bool spdif_send(const uint32_t *buf, size_t size)
 }
 
 /* The PCM ringbuffer contains aligned stereo frames. */
-static bool spdif_write_pcm_impl(const pcm_frame_t *data, size_t frames)
+static bool write_pcm_frames(const pcm_frame_t *data, size_t frames)
 {
-    static uint32_t out[SPDIF_CHUNK_FRAMES * 4]; /* sole writer owns this buffer; keep off task stack */
+    static uint32_t out[OUTPUT_CHUNK_FRAMES * OUTPUT_WORDS_PER_FRAME];
     size_t n = 0;
     uint32_t compute_start = esp_cpu_get_cycle_count();
     for (size_t i = 0; i < frames; ++i) {
         if (n == 0) {
-            audio_eq_profiles_prepare(SPDIF_PCM_RATE);
+            audio_eq_profiles_prepare(PCM_RATE);
             audio_eq_set_volume(atomic_load_explicit(&s_gain, memory_order_relaxed));
         }
         const int16_t input[2] = {data[i].left, data[i].right};
         int32_t output[2];
         audio_eq_process(input, output);
-        /* EQ output remains signed 32-bit PCM until S/PDIF truncation. */
-        spdif_frame(out + 4 * n++, output[0], output[1]);
-        if (n == SPDIF_CHUNK_FRAMES) {
+        uint32_t *dst = out + OUTPUT_WORDS_PER_FRAME * n++;
+#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
+        spdif_frame(dst, output[0], output[1]);
+#else
+        dst[0] = (uint32_t)output[0];
+        dst[1] = (uint32_t)output[1];
+#endif
+        if (n == OUTPUT_CHUNK_FRAMES) {
             record_compute(n, esp_cpu_get_cycle_count() - compute_start);
-            if (!spdif_send(out, sizeof(out))) return false;
+            if (!send_output(out, sizeof(out))) return false;
             n = 0;
             compute_start = esp_cpu_get_cycle_count();
         }
     }
     record_compute(n, esp_cpu_get_cycle_count() - compute_start);
-    return !n || spdif_send(out, n * 4 * sizeof(uint32_t));
+    return !n || send_output(out, n * OUTPUT_WORDS_PER_FRAME * sizeof(*out));
 }
 
 
-static void spdif_write_pcm(const uint8_t *data, size_t size)
+static void write_pcm(const uint8_t *data, size_t size)
 {
     configASSERT(size % sizeof(pcm_frame_t) == 0);
     configASSERT((uintptr_t)data % _Alignof(pcm_frame_t) == 0);
-    if (!spdif_write_pcm_impl((const pcm_frame_t *)data, size / sizeof(pcm_frame_t))) {
+    bool written = write_pcm_frames((const pcm_frame_t *)data, size / sizeof(pcm_frame_t));
+#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
+    if (!written) {
         s_block_frame = 0;
     }
+#else
+    (void)written;
+#endif
     report_compute();
 }
 
@@ -267,7 +287,7 @@ static void audio_sink_srv_i2s_task_handler(void *arg)
                 }
 
                 if (s_i2s_cb.chan_st == CHANNEL_STATUS_ENABLED) {
-                    spdif_write_pcm(data, item_size);
+                    write_pcm(data, item_size);
                 }
                 vRingbufferReturnItem(s_i2s_cb.ringbuf, (void *)data);
             }
@@ -287,19 +307,31 @@ void audio_sink_srv_open(void)
     }
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
+#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
     /* Each PCM stereo frame occupies two 32-bit stereo I2S frames.
      * Preserve the original DMA duration where the 4092-byte limit allows. */
     chan_cfg.dma_frame_num = chan_cfg.dma_frame_num <= 255 ?
                              chan_cfg.dma_frame_num * 2 : 510;
     s_block_frame = 0;
+#endif
     i2s_std_config_t std_cfg = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SPDIF_PCM_RATE * 2),
+#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(PCM_RATE * 2),
         .slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
+#else
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(PCM_RATE),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
+#endif
         .gpio_cfg = {
             .mclk = I2S_GPIO_UNUSED,
+#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
             .bclk = I2S_GPIO_UNUSED,
             .ws = I2S_GPIO_UNUSED,
-            .dout = SPDIF_OUTPUT_PIN,
+#else
+            .bclk = CONFIG_EXAMPLE_I2S_BCK_PIN,
+            .ws = CONFIG_EXAMPLE_I2S_LRCK_PIN,
+#endif
+            .dout = CONFIG_EXAMPLE_I2S_DATA_PIN,
             .din = I2S_GPIO_UNUSED,
             .invert_flags = {
                 .mclk_inv = false,
@@ -357,14 +389,14 @@ void audio_sink_srv_start(void)
         goto err_rb;
     }
     if (s_i2s_cb.write_task_handle == NULL) {
-        if (xTaskCreatePinnedToCore(audio_sink_srv_i2s_task_handler, "BtI2STask", SPDIF_WRITER_STACK_BYTES, NULL,
+        if (xTaskCreatePinnedToCore(audio_sink_srv_i2s_task_handler, "BtI2STask", AUDIO_WRITER_STACK_BYTES, NULL,
                         configMAX_PRIORITIES - 3, &s_i2s_cb.write_task_handle, 1) != pdPASS) {
             ESP_LOGE(AUDIO_SNK_SRV_I2S_TAG, "%s, Task create failed", __func__);
             goto err_task;
         }
     }
     s_i2s_cb.chan_st = CHANNEL_STATUS_ENABLED;
-    ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "S/PDIF service started");
+    ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, OUTPUT_NAME " service started");
     return;
 
 err_task:
@@ -382,7 +414,7 @@ void audio_sink_srv_stop(void)
     if (s_i2s_cb.chan_st == CHANNEL_STATUS_ENABLED) {
         ESP_ERROR_CHECK(i2s_channel_disable(s_i2s_cb.tx_chan));
         s_i2s_cb.chan_st = CHANNEL_STATUS_OPENED;
-        ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "S/PDIF service stopped");
+        ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, OUTPUT_NAME " service stopped");
     }
 }
 
@@ -437,4 +469,4 @@ size_t audio_sink_srv_data_output(const uint8_t *data, size_t size)
     return enqueue_pcm(data, size / sizeof(pcm_frame_t)) * sizeof(pcm_frame_t);
 }
 
-#endif /* defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_EXTERNAL_I2S) */
+#endif /* defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL) */
