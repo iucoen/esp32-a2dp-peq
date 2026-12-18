@@ -3,11 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
   <title>PEQ Remote</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="model.js"></script>
   <script defer src="receiver.js"></script>
   <script defer src="graph.js"></script>
+  <script defer src="desktop.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -51,6 +53,17 @@
     </section>
     <p id="notice" role="status"></p>
   </main>
+  <dialog id="receiver-dialog" aria-labelledby="receiver-title">
+    <form id="receiver-form" method="dialog">
+      <h2 id="receiver-title">Connect to a receiver</h2>
+      <p id="receiver-status" role="status"></p>
+      <label>Receiver <select id="receiver-device" required></select></label>
+      <div class="dialog-actions">
+        <button type="button" id="receiver-cancel">Cancel</button>
+        <button type="submit" id="receiver-connect" class="primary" disabled>Connect</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="save-dialog">
     <form id="save-form">
       <h2>Save preset as</h2>

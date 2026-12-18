@@ -1,12 +1,12 @@
 "use strict";
 
 const {band, editable, encoder, exportText, FILTERS, flat, MAX_BANDS, parseText, pass, wire} = PeqModel;
-const {BYPASS, CUSTOM, RAM, Receiver, SERVICE} = PeqTransport;
+const {BYPASS, CUSTOM, RAM, Receiver} = PeqTransport;
 const {draw} = PeqGraph;
 
 const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(node => [node.id, node]));
 const draftKey = "peq-remote.draft";
-const bluetooth = navigator.bluetooth;
+const bluetooth = PeqDesktop;
 const dbFormat = new Intl.NumberFormat("en-US", {maximumFractionDigits: 1, useGrouping: false});
 const qFormat = new Intl.NumberFormat("en-US", {maximumFractionDigits: 2, useGrouping: false});
 const displayNumber = (value, format) => Number(format.format(value));
@@ -51,7 +51,7 @@ function render() {
   }
   const status = receiver?.status;
   const editable = canEdit();
-  ui.connect.disabled = busy || !bluetooth;
+  ui.connect.disabled = busy || !bluetooth.available;
   ui.connect.textContent = receiver ? "Disconnect" : "Connect";
   ui.profile.disabled = busy;
   ui.reload.hidden = !receiver || choice === CUSTOM || choice === BYPASS;
@@ -228,27 +228,30 @@ function disconnected(session) {
 ui.connect.onclick = () => run(async () => {
   if (receiver) {
     const session = receiver;
-    session.disconnect();
-    disconnected(session);
+    try {
+      await session.device.disconnect();
+    } finally {
+      disconnected(session);
+    }
     return;
   }
   stopPending();
   let device;
-  try { device = await bluetooth.requestDevice({filters: [{services: [SERVICE]}]}); }
+  try { device = await bluetooth.requestDevice(); }
   catch (error) {
     if (error.name === "NotFoundError") return;
     throw error;
   }
+  if (!device) return;
   const session = new Receiver(device);
   try {
-    await session.connect();
+    await device.connect();
     const {choice, profile} = await session.initialize();
-    if (!device.gatt.connected) throw new Error("Receiver disconnected during setup.");
     receiver = session;
-    device.addEventListener("gattserverdisconnected", () => disconnected(session), {once: true});
+    device.onDisconnect(() => disconnected(session));
     install(choice, profile);
   } catch (error) {
-    session.disconnect();
+    try { await device.disconnect(); } catch { /* Preserve the original error. */ }
     throw new Error(`Could not open the EQ service on ${device.name || "the receiver"}. ${error.message}`);
   }
 });
@@ -377,7 +380,7 @@ ui["save-dialog"].onclose = schedule;
 
 ui.preamp.value = displayNumber(preset.preamp, dbFormat);
 refreshPreampSlider();
-if (!bluetooth) notice = "Web Bluetooth is unavailable. Open this page in Chromium with Web Bluetooth enabled.";
+if (!bluetooth.available) notice = "Web Bluetooth is unavailable. Open this page in Chromium with Web Bluetooth enabled.";
 renderChoices();
 drawBands();
 render();

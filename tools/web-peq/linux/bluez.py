@@ -1,11 +1,45 @@
 """BlueZ discovery and BLE sessions for the app's Bluetooth worker."""
+from errno import EBUSY
+import time
+
 from gi.repository import Gio, GLib
 
 from att import GattConnection, open_channel
-from peq import SERVICE
+from peq import COEFFICIENTS, CONTROL, SERVICE, STATUS
 
 ADAPTER = "org.bluez.Adapter1"
 DEVICE = "org.bluez.Device1"
+GATT_SERVICE = "org.bluez.GattService1"
+GATT_CHAR = "org.bluez.GattCharacteristic1"
+
+
+class BlueZGattConnection:
+    """Borrow an existing BlueZ GATT session."""
+
+    def __init__(self, bluez, path, handles):
+        self.bluez = bluez
+        self.path = path
+        self.handles = handles
+
+    def alive(self):
+        objects = self.bluez.objects()
+        device = objects.get(self.path, {}).get(DEVICE, {})
+        return (device.get("Connected") and device.get("ServicesResolved")
+                and self.handles[STATUS] in objects)
+
+    def read(self, uuid):
+        options = GLib.Variant("(a{sv})", ({},))
+        data, = self.bluez.call(self.handles[uuid], GATT_CHAR, "ReadValue", options)
+        return bytes(data)
+
+    def write(self, uuid, data):
+        options = {"type": GLib.Variant("s", "request")}
+        value = GLib.Variant("(aya{sv})", (list(data), options))
+        self.bluez.call(self.handles[uuid], GATT_CHAR, "WriteValue", value)
+
+    def close(self):
+        # BlueZ owns the link and may be serving other clients.
+        pass
 
 
 class BlueZ:
@@ -77,13 +111,42 @@ class BlueZ:
         try:
             # Keep the LE scan active through the connection attempt. BlueZ may
             # discard an unpaired device object when the scan ends.
-            self.connection = GattConnection(open_channel(adapter, device))
+            try:
+                channel = open_channel(adapter, device)
+            except OSError as error:
+                if error.errno != EBUSY:
+                    raise
+                # An existing ATT channel can become busy before its owner has
+                # exposed the service and characteristics through BlueZ.
+                deadline = time.monotonic() + 3
+                while True:
+                    self.connection = self.existing_gatt(path)
+                    if self.connection is not None:
+                        return
+                    if time.monotonic() >= deadline:
+                        raise OSError(EBUSY, "The BLE channel is busy and BlueZ has no resolved EQ service.") from error
+                    time.sleep(0.2)
+            self.connection = GattConnection(channel)
             self.connection.discover()
         except BaseException:
             self.disconnect()
             raise
         finally:
             self.stop_discovery()
+
+    def existing_gatt(self, path):
+        objects = self.objects()
+        device = objects.get(path, {}).get(DEVICE, {})
+        if not device.get("Connected") or not device.get("ServicesResolved"):
+            return None
+        services = {key for key, interfaces in objects.items()
+                    if (service := interfaces.get(GATT_SERVICE, {})).get("Device") == path
+                    and service.get("UUID") == SERVICE}
+        handles = {char["UUID"]: key for key, interfaces in objects.items()
+                   if (char := interfaces.get(GATT_CHAR, {})).get("Service") in services}
+        if {CONTROL, STATUS, COEFFICIENTS} <= handles.keys():
+            return BlueZGattConnection(self, path, handles)
+        return None
 
     def alive(self):
         return self.connection is not None and self.connection.alive()

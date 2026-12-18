@@ -151,41 +151,17 @@ For any technical queries, please open an [issue](https://github.com/espressif/e
 
 The receiver exposes BLE control alongside Classic A2DP, with eight saved profiles
 and one temporary RAM working profile. Firmware supports twenty stereo biquads;
-the [macOS](tools/macos-peq/README.md) and [Linux](tools/linux-peq/README.md) apps
-limit editing to **10 bands**.
+[PEQ Remote](tools/web-peq/README.md) edits up to **10 bands**.
 All profiles are designed for **44.1 kHz**. With S/PDIF or I²S output, 48 kHz audio is
 resampled to 44.1 kHz so it uses the same preamp, biquads, and AVRCP volume as
 native 44.1 kHz audio.
 
-### macOS app
+### PEQ Remote
 
-```sh
-make -C tools/macos-peq
-open "tools/macos-peq/build/PEQ Remote.app"
-```
-
-The app has live parameter editing, a logarithmic response graph like `mac-eq`,
-per-band enable switches, preset import/export, and explicit saving to device
-slots. Editing is live by default; profile selection and edits use RAM only.
-**Save** persists to the selected slot; **Save As…** chooses a slot and name for
-Custom. Saving also makes that saved slot the startup selection.
-The current playback selection remains unchanged by saving. See the
-[app guide](tools/macos-peq/README.md) for details.
-
-### Linux app
-
-```sh
-/usr/bin/python3 -B tools/linux-peq/peq_remote.py
-```
-
-The GTK port uses BlueZ and supports the same live editing, profile slots,
-response graph, and editable JSON and Equalizer APO presets. See the
-[Linux app guide](tools/linux-peq/README.md) for dependencies and usage.
-
-### Browser app
-
-Open [the local editor](tools/web-peq/index.html) in a browser with Web Bluetooth
-support. See the [browser app guide](tools/web-peq/README.md) for setup.
+Open [index.html](tools/web-peq/index.html) in a browser with Web Bluetooth or
+launch the same editor in [Electron](tools/web-peq/README.md). PEQ Remote
+provides a response graph, live RAM editing, saved receiver slots, and preset
+import and export.
 
 ### RAM workflow and storage
 
@@ -412,6 +388,5 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
   -o /tmp/peq-control-test
 /tmp/peq-control-test
 python3 -B tests/test_peq_client.py
-make -C tools/macos-peq test
-python3 -B tests/test_macos_peq.py
+python3 -B tests/test_peq_linux_ble.py
 ```

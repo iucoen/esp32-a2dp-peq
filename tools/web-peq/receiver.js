@@ -9,6 +9,39 @@ const PeqTransport = (() => {
   const CONTROL = uuid(1), STATUS = uuid(3), COEFFICIENTS = uuid(4);
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
+  class BrowserDevice {
+    constructor(raw) {
+      this.raw = raw;
+      this.name = raw.name;
+      this.characteristics = new Map();
+    }
+
+    async connect() {
+      const gatt = await this.raw.gatt.connect();
+      const service = await gatt.getPrimaryService(SERVICE);
+      for (const id of [CONTROL, STATUS, COEFFICIENTS]) {
+        this.characteristics.set(id, await service.getCharacteristic(id));
+      }
+      if (!gatt.connected) throw new Error("Receiver disconnected during setup.");
+    }
+
+    disconnect() {
+      this.raw.gatt.disconnect();
+    }
+
+    onDisconnect(listener) {
+      this.raw.addEventListener("gattserverdisconnected", listener, {once: true});
+    }
+
+    read(id) {
+      return this.characteristics.get(id).readValue();
+    }
+
+    write(id, bytes) {
+      return this.characteristics.get(id).writeValueWithResponse(bytes);
+    }
+  }
+
   class Receiver {
     constructor(device) {
       this.device = device;
@@ -16,20 +49,8 @@ const PeqTransport = (() => {
       this.status = null;
     }
 
-    async connect() {
-      const gatt = await this.device.gatt.connect();
-      const service = await gatt.getPrimaryService(SERVICE);
-      this.control = await service.getCharacteristic(CONTROL);
-      this.statusChar = await service.getCharacteristic(STATUS);
-      this.coefficients = await service.getCharacteristic(COEFFICIENTS);
-    }
-
-    disconnect() {
-      this.device.gatt.disconnect();
-    }
-
     async refresh() {
-      const data = await this.statusChar.readValue();
+      const data = await this.device.read(STATUS);
       if (data.byteLength !== 20 || data.getUint8(0) !== 4) {
         throw new Error("Protocol 4 firmware is required.");
       }
@@ -46,12 +67,12 @@ const PeqTransport = (() => {
 
     async command(...data) {
       if (!this.status) throw new Error("Read the receiver status before writing.");
-      await this.control.writeValueWithResponse(Uint8Array.from(data));
+      await this.device.write(CONTROL, Uint8Array.from(data));
     }
 
     async readProfile(slot) {
       await this.command(7, slot);
-      const data = await this.control.readValue();
+      const data = await this.device.read(CONTROL);
       if (data.byteLength !== 420 || data.getUint8(0) !== 4 || data.getUint8(1) !== slot || data.getUint8(2) > 20) {
         throw new Error("Invalid coefficient snapshot.");
       }
@@ -61,7 +82,7 @@ const PeqTransport = (() => {
       const bands = Array.from({length: count}, (_, i) =>
         Array.from({length: 5}, (_, j) => data.getInt32(20 + i*20 + j*4, true)));
       await this.command(8, slot);
-      const params = await this.control.readValue();
+      const params = await this.device.read(CONTROL);
       if (params.byteLength !== 143 || params.getUint8(0) !== 4 || params.getUint8(1) !== slot || params.getUint8(2) !== count) {
         throw new Error("Invalid parameter snapshot.");
       }
@@ -115,7 +136,7 @@ const PeqTransport = (() => {
           const section = new DataView(new ArrayBuffer(20));
           values.forEach((value, j) => section.setInt32(j*4, value, true));
           await this.command(3, index, ...params);
-          await this.coefficients.writeValueWithResponse(section);
+          await this.device.write(COEFFICIENTS, section);
         }
         await this.command(12);
         this.lastRAM = profile;
@@ -147,5 +168,5 @@ const PeqTransport = (() => {
     }
   }
 
-  return {SERVICE, RAM, BYPASS, CUSTOM, Receiver};
+  return {SERVICE, RAM, BYPASS, CUSTOM, BrowserDevice, Receiver};
 })();

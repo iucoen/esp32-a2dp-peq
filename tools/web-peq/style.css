@@ -64,6 +64,8 @@ dialog { max-width: min(360px, calc(100% - 24px)); background: var(--panel); col
 dialog::backdrop { background: #06090bbb; }
 form { display: grid; gap: 10px; }
 form label { justify-content: space-between; }
+#receiver-device { min-width: 0; max-width: 100%; }
+#receiver-form label { display: grid; justify-content: stretch; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 6px; }
 @media (max-width: 490px) {
   table th:nth-child(4), table td:nth-child(4) { display: none; }
