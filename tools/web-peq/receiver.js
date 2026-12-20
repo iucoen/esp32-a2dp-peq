@@ -158,6 +158,10 @@ const PeqTransport = (() => {
       await this.refresh();
     }
 
+    async saveBypass() {
+      await this.command(4, BYPASS);
+    }
+
     async save(slot, profile) {
       await this.preview(profile);
       await this.command(4, slot);

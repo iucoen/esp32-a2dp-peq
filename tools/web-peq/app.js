@@ -58,7 +58,7 @@ function render() {
   ui.reload.disabled = busy;
   ui.import.disabled = busy || choice === BYPASS;
   ui["export-json"].disabled = ui["export-text"].disabled = !editable || Boolean(validation);
-  ui.save.disabled = busy || !receiver || !editable || Boolean(validation);
+  ui.save.disabled = busy || !receiver || (choice !== BYPASS && (!editable || Boolean(validation)));
   ui.save.textContent = choice === CUSTOM ? "Save As…" : "Save";
   ui.eq.checked = status?.enabled ?? true;
   ui.eq.disabled = !editable || !receiver || busy;
@@ -161,7 +161,7 @@ function install(nextChoice, profile) {
   } else {
     preset = flat();
   }
-  notice = choice === BYPASS ? "Bypassed. Select a profile to edit." : opaque ?
+  notice = choice === BYPASS ? "Bypassed. Save to start in bypass after reboot." : opaque ?
     "Read-only profile. Choose Custom and import an editable preset to replace it." :
     "Edits apply live. Save writes flash.";
   ui.preamp.value = displayNumber(preset.preamp, dbFormat);
@@ -268,7 +268,7 @@ function choose(nextChoice) {
     if (nextChoice === BYPASS) {
       await receiver.select(BYPASS);
       choice = BYPASS;
-      notice = "Bypassed. Select a profile to edit.";
+      notice = "Bypassed. Save to start in bypass after reboot.";
     } else if (nextChoice === CUSTOM) {
       if (!opaque) await receiver.preview(readback || wire(preset));
       choice = CUSTOM;
@@ -359,6 +359,12 @@ function save(slot, name) {
 }
 
 ui.save.onclick = () => {
+  if (choice === BYPASS) {
+    return run(async () => {
+      await receiver.saveBypass();
+      notice = "Saved bypass as the startup setting.";
+    });
+  }
   if (choice !== CUSTOM) { save(choice, preset.name); return; }
   clearTimeout(timer);
   ui.destination.replaceChildren(...Array.from({length: 8}, (_, slot) => option(slotTitle(slot), slot)));

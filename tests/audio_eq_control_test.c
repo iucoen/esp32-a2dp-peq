@@ -192,10 +192,26 @@ int main(void) {
     uint8_t status[20]; audio_eq_status(status);
     assert(status[0] == 4 && status[1] == 8 && status[2] == 20 && status[3] == 3);
     assert(status[7] & (1u << 3));
+
+    /* Save bypass after a reboot, with no working profile loaded. */
+    profile_t startup_profile = s_store.profile[3];
+    unsigned writes = flash_writes;
+    assert(CMD(5,255) == EQ_OK && flash_writes == writes);
+    flash_failure = true;
+    assert(CMD(4,255) == EQ_UNLIKELY_ERROR && s_store.active == 3);
+    flash_failure = false;
+    assert(CMD(4,255) == EQ_OK && flash_writes == writes + 2);
+    assert(CMD(4,255) == EQ_OK && flash_writes == writes + 2);
+    audio_eq_init(&mock_storage, NULL);
+    audio_eq_profiles_prepare(44100);
+    assert(s_active == NO_PROFILE && process_left(-10000) == -655350000);
+    assert(!memcmp(&s_store.profile[3], &startup_profile, sizeof(startup_profile)));
+    assert(CMD(5,3) == EQ_OK && s_active == 3);
+
     saved_profiles[0] ^= 1; /* Incompatible storage safely boots in bypass. */
     audio_eq_init(&mock_storage, NULL);
     audio_eq_profiles_prepare(44100);
-    assert(s_active == NO_PROFILE);
+    assert(s_active == NO_PROFILE && !s_store.profile[3].enabled);
     assert(process_left(-10000) == -655350000);
     assert(!lock_depth);
     feedback_copy_and_validation();

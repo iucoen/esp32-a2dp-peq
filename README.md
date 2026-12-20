@@ -174,9 +174,11 @@ An interrupted band write leaves that band's previous coefficients and metadata
 intact. Earlier completed band updates remain applied.
 
 RAM contents survive BLE disconnects, but disappear on reboot. Selecting RAM,
-a saved slot, or bypass and toggling EQ do not write flash. A single COMMIT_RAM
-saves the complete working profile to the specified slot. Explicit deletion also
-writes flash. Failed saves leave the in-memory saved profiles unchanged.
+a saved slot, or bypass and toggling EQ are temporary. To make the receiver start
+in bypass, choose **Bypass** and click **Save**. This changes the startup setting
+and keeps all saved profiles. Saving a working profile makes its slot the startup
+setting. Explicit deletion also writes flash. Failed saves leave the stored
+selection and profiles unchanged in memory.
 
 The on-flash magic is **PEQ3**. Previous formats are discarded without migration;
 playback starts in bypass when no valid store exists. A stored profile is 560
@@ -266,6 +268,7 @@ python3 tools/peq.py select 0
 python3 tools/peq.py eq off
 python3 tools/peq.py eq on
 python3 tools/peq.py bypass
+python3 tools/peq.py bypass --save            # bypass now and after reboot
 python3 tools/peq.py delete 0
 ```
 
@@ -298,7 +301,7 @@ are acknowledged and fit the default ATT MTU; prepared writes are rejected.
 | 01 LOAD_RAM | saved slot u8, or ff for flat | Copy to RAM; selection unchanged |
 | 02 CONFIGURE_RAM | count u8, preamp u16, name 0–15 bytes | Update RAM header; preserve bands; new bands are disabled identity |
 | 03 UPDATE_BAND | band index u8, seven parameter bytes | Stage one band; next a4 write atomically replaces it |
-| 04 COMMIT_RAM | destination slot u8 | Save complete RAM to slot; set startup slot; runtime selection unchanged |
+| 04 COMMIT_RAM | destination slot u8, or ff for startup bypass | Save RAM to slot and set it as startup, or set startup bypass and keep all profiles. Runtime selection unchanged. |
 | 05 SELECT | saved slot u8, fe for RAM, ff for bypass | Change runtime selection only |
 | 06 EQ_ENABLE | bool u8 | Toggle filters, retaining preamp |
 | 07 READ_SLOT | saved slot u8, or fe for RAM | Select coefficient snapshot for control read |

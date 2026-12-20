@@ -164,6 +164,8 @@ async def run(args):
             await client.write_gatt_char(CONTROL, bytes([5, args.slot]), response=True)
         elif args.command == "bypass":
             await client.write_gatt_char(CONTROL, bytes([5, 255]), response=True)
+            if args.save:
+                await client.write_gatt_char(CONTROL, bytes([4, 255]), response=True)
         elif args.command == "delete":
             await client.write_gatt_char(CONTROL, bytes([10, args.slot]), response=True)
         status = decode_status(await client.read_gatt_char(STATUS))
@@ -186,8 +188,9 @@ def main():
     parser.add_argument("--device", help="BLE device address or CoreBluetooth identifier")
     parser.add_argument("--name", help="advertised name to match during discovery")
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("status", "list", "bypass"):
+    for command in ("status", "list"):
         sub.add_parser(command)
+    sub.add_parser("bypass").add_argument("--save", action="store_true", help="start in bypass after reboot")
     sub.add_parser("eq", help="toggle filters while retaining profile preamp").add_argument("state", choices=("on", "off"))
     for command in ("get", "select", "delete", "upload", "load-ram", "commit", "preview"):
         p = sub.add_parser(command)

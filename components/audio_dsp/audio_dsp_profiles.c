@@ -213,9 +213,16 @@ static uint8_t control(const uint8_t *data, size_t len)
         s_stage_slot = data[1]; /* Band index for a RAM update. */
         s_staging = true;
         return EQ_OK;
-    case 4: /* COMMIT_RAM: persist the complete working profile to a saved slot. */
+    case 4: /* COMMIT_RAM: save a profile or set startup bypass. */
         if (len != 2) return EQ_INVALID_LENGTH;
-        if (!s_ram.enabled || s_staging || s_uploading) return EQ_UNLIKELY_ERROR;
+        if (s_staging || s_uploading) return EQ_UNLIKELY_ERROR;
+        if (data[1] == NO_PROFILE) {
+            if (s_store.active == NO_PROFILE) return EQ_OK;
+            s_candidate = s_store;
+            s_candidate.active = NO_PROFILE;
+            return save();
+        }
+        if (!s_ram.enabled) return EQ_UNLIKELY_ERROR;
         if (data[1] >= PROFILE_COUNT) return EQ_OUT_OF_RANGE;
         s_candidate = s_store;
         s_candidate.profile[data[1]] = s_ram;
