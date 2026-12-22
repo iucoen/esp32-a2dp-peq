@@ -83,6 +83,11 @@ Under **A2DP Sink Internal Codec Example Configuration**:
   **A2DP Sink Output**.
 - **Audio output data GPIO** defaults to 23 in either mode. The clock GPIO
   settings appear when **Three-wire I2S** is selected.
+- **Fixed digital output gain** applies after EQ and Bluetooth volume in
+  either digital mode. Choose **0 dB** (default), **-6 dB** (half amplitude),
+  or **-12 dB** (quarter amplitude). For a DAC with a 2 V RMS full-scale
+  output, **-6 dB** reduces that level to about 1 V RMS. Rebuild and flash to
+  apply the setting.
 
 Under **A2DP Example Configuration**, configure the Bluetooth device name and
 select Headphones, Hi-Fi Audio, or Speakers as the advertised device type.

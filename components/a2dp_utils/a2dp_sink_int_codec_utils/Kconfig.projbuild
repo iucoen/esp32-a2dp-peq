@@ -38,6 +38,31 @@ menu "A2DP Sink Internal Codec Example Configuration"
         bool
         default y if EXAMPLE_A2DP_SINK_OUTPUT_SPDIF || EXAMPLE_A2DP_SINK_OUTPUT_I2S
 
+    choice EXAMPLE_A2DP_SINK_OUTPUT_GAIN
+        prompt "Fixed digital output gain"
+        depends on EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
+        default EXAMPLE_A2DP_SINK_OUTPUT_GAIN_0_DB
+        help
+            Set the gain applied to both channels after EQ and Bluetooth
+            volume control, before I2S output or S/PDIF encoding.
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_0_DB
+            bool "0 dB (unity gain)"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_6_DB
+            bool "-6 dB (half amplitude)"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_12_DB
+            bool "-12 dB (quarter amplitude)"
+    endchoice
+
+    config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_SHIFT
+        int
+        depends on EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
+        default 1 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_6_DB
+        default 2 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_12_DB
+        default 0
+
     config EXAMPLE_I2S_BCK_PIN
         int "I2S bit clock (BCLK) GPIO"
         default 21

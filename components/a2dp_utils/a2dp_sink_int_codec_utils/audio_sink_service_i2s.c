@@ -221,6 +221,8 @@ static bool write_pcm_frames(const pcm_frame_t *data, size_t frames)
         const int16_t input[2] = {data[i].left, data[i].right};
         int32_t output[2];
         audio_eq_process(input, output);
+        output[0] >>= CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_SHIFT;
+        output[1] >>= CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_SHIFT;
         uint32_t *dst = out + OUTPUT_WORDS_PER_FRAME * n++;
 #if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
         spdif_frame(dst, output[0], output[1]);
