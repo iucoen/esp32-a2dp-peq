@@ -83,11 +83,19 @@ Under **A2DP Sink Internal Codec Example Configuration**:
   **A2DP Sink Output**.
 - **Audio output data GPIO** defaults to 23 in either mode. The clock GPIO
   settings appear when **Three-wire I2S** is selected.
-- **Fixed digital output gain** applies after EQ and Bluetooth volume in
-  either digital mode. Available settings are **0 dB** (default), **-3 dB**,
-  **-6 dB**, **-10 dB**, **-12 dB**, **-15 dB**, **-18 dB**, and **-20 dB**.
+- **Digital output gain (switch off)** applies after EQ and Bluetooth volume
+  in either digital mode. Available settings are **0 dB**, **-3 dB**, **-6 dB**,
+  **-9 dB**, **-10 dB**, **-12 dB**, **-15 dB**, **-18 dB**, and **-20 dB**.
   For a DAC with a 2 V RMS full-scale output, **-6 dB** reduces that level to
-  about 1 V RMS. Rebuild and flash to apply the setting.
+  about 1 V RMS.
+- To switch between two gain settings during playback, set **Digital output
+  gain switch GPIO** to a free GPIO with an internal pull-up, such as GPIO32
+  on an ESP32 board where that pin is free. Set **Digital output gain (switch
+  on)** to the gain to use when the switch is closed. Wire a maintained switch
+  or a jumper directly between the configured GPIO and ESP32 GND. Grounded
+  selects **switch on**. Open selects **switch off** via the internal pull-up.
+  Rebuild and flash to set up the GPIO and presets. Set the GPIO to **-1**
+  (default) to use the **switch off** gain for all playback.
 
 Under **A2DP Example Configuration**, configure the Bluetooth device name and
 select Headphones, Hi-Fi Audio, or Speakers as the advertised device type.

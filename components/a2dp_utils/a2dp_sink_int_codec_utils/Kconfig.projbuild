@@ -38,13 +38,24 @@ menu "A2DP Sink Internal Codec Example Configuration"
         bool
         default y if EXAMPLE_A2DP_SINK_OUTPUT_SPDIF || EXAMPLE_A2DP_SINK_OUTPUT_I2S
 
-    choice EXAMPLE_A2DP_SINK_OUTPUT_GAIN
-        prompt "Fixed digital output gain"
+    config EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO
+        int "Digital output gain switch GPIO (-1 disables)"
         depends on EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
+        range -1 63
+        default -1
+        help
+            Connect a maintained switch between this GPIO and GND. The
+            internal pull-up selects the off gain when the switch is open.
+            Use a free GPIO with a pull-up that is safe to ground at boot.
+
+    choice EXAMPLE_A2DP_SINK_OUTPUT_GAIN
+        prompt "Digital output gain (switch off)"
+        depends on EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
+        default EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_18_DB if EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO >= 0
         default EXAMPLE_A2DP_SINK_OUTPUT_GAIN_0_DB
         help
-            Set the gain applied to both channels after EQ and Bluetooth
-            volume control, before I2S output or S/PDIF encoding.
+            Gain applied after EQ and Bluetooth volume when the switch is
+            open or the switch GPIO is disabled.
 
         config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_0_DB
             bool "0 dB (unity gain)"
@@ -54,6 +65,9 @@ menu "A2DP Sink Internal Codec Example Configuration"
 
         config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_6_DB
             bool "-6 dB (half amplitude)"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_9_DB
+            bool "-9 dB"
 
         config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_10_DB
             bool "-10 dB"
@@ -71,26 +85,67 @@ menu "A2DP Sink Internal Codec Example Configuration"
             bool "-20 dB"
     endchoice
 
-    config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_SHIFT
+    choice EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON
+        prompt "Digital output gain (switch on)"
+        depends on EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL && EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO >= 0
+        default EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_9_DB
+        help
+            Gain applied after EQ and Bluetooth volume when the switch
+            connects the configured GPIO to GND.
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_0_DB
+            bool "0 dB (unity gain)"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_3_DB
+            bool "-3 dB"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_6_DB
+            bool "-6 dB (half amplitude)"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_9_DB
+            bool "-9 dB"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_10_DB
+            bool "-10 dB"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_12_DB
+            bool "-12 dB (quarter amplitude)"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_15_DB
+            bool "-15 dB"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_18_DB
+            bool "-18 dB (one-eighth amplitude)"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_20_DB
+            bool "-20 dB"
+    endchoice
+
+    config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_DB
         int
         depends on EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
-        default 1 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_3_DB || EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_6_DB
-        default 2 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_10_DB || EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_12_DB
-        default 3 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_15_DB || EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_18_DB
-        default 4 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_20_DB
+        default -3 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_3_DB
+        default -6 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_6_DB
+        default -9 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_9_DB
+        default -10 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_10_DB
+        default -12 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_12_DB
+        default -15 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_15_DB
+        default -18 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_18_DB
+        default -20 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_20_DB
         default 0
 
-    config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ADD_2_DB
-        bool
-        default y if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_10_DB
-
-    config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ADD_3_DB
-        bool
-        default y if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_3_DB || EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_15_DB
-
-    config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ADD_4_DB
-        bool
-        default y if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_20_DB
+    config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_DB
+        int
+        depends on EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL && EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO >= 0
+        default -3 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_3_DB
+        default -6 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_6_DB
+        default -9 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_9_DB
+        default -10 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_10_DB
+        default -12 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_12_DB
+        default -15 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_15_DB
+        default -18 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_18_DB
+        default -20 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_MINUS_20_DB
+        default 0
 
     config EXAMPLE_I2S_BCK_PIN
         int "I2S bit clock (BCLK) GPIO"
