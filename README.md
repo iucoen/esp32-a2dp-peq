@@ -14,6 +14,12 @@ and converts it to 44.1 kHz stereo PCM before writing it to the PCM ring. The
 output task applies volume and EQ. The ESP32's I²S peripheral transmits the PCM
 over three-wire I²S or clocks the encoded S/PDIF waveform out through one GPIO.
 
+A single five-second ESP timer logs internal heap usage, both cores' idle
+percentages on one CPU line, and new digital-writer diagnostic snapshots.
+Writer snapshots include average/peak compute cost excluding DMA waits, PCM
+fill, underflows, overflows, dropped frames, and stack headroom. The writer
+tracks these values without logging them itself; no logger task is added.
+
 ## Required components
 
 - [bt_app_core_utils](components/bt_app_core_utils)

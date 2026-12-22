@@ -15,8 +15,8 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
-#include "esp_ipc.h"
 #include "esp_bt_device.h"
 #include "esp_gap_bt_api.h"
 #include "esp_a2dp_api.h"
@@ -761,90 +761,79 @@ static void bt_av_hdl_stack_evt(uint16_t event, void *p_param)
  * MAIN ENTRY POINT
  ******************************/
 
-#if defined(CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER) && !CONFIG_FREERTOS_SMP && \
-    (CONFIG_FREERTOS_NUMBER_OF_CORES == 1 || defined(CONFIG_ESP_IPC_ENABLE))
-#define REPORT_CPU_HEADROOM 1
-
-typedef struct {
-    configRUN_TIME_COUNTER_TYPE idle_us;
-    int64_t time_us;
-} cpu_idle_sample_t;
-
-static cpu_idle_sample_t s_previous_idle[CONFIG_FREERTOS_NUMBER_OF_CORES];
-
-static void sample_cpu_idle(void *arg)
+/* Report the same capability set on both Bluetooth hosts. Allocated bytes
+ * cover heap allocations. Static data is accounted for by the linker. */
+static void log_heap_usage(void *phase)
 {
-    cpu_idle_sample_t *sample = arg;
-    sample->idle_us = ulTaskGetIdleRunTimeCounter();
-    sample->time_us = esp_timer_get_time();
+    multi_heap_info_t info;
+    heap_caps_get_info(&info, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    ESP_LOGI("MEMORY", "Heap internal 8-bit (%s): free=%u B allocated=%u B min_free=%u B largest=%u B",
+             (const char *)phase, (unsigned)info.total_free_bytes,
+             (unsigned)info.total_allocated_bytes, (unsigned)info.minimum_free_bytes,
+             (unsigned)info.largest_free_block);
 }
 
-static void report_cpu_headroom(uint16_t event, void *arg)
-{
-    cpu_idle_sample_t current[CONFIG_FREERTOS_NUMBER_OF_CORES];
-    unsigned idle_tenths[CONFIG_FREERTOS_NUMBER_OF_CORES];
+static configRUN_TIME_COUNTER_TYPE previous_idle[2];
+static int64_t previous_cpu_sample_us;
 
-    for (unsigned core = 0; core < CONFIG_FREERTOS_NUMBER_OF_CORES; ++core) {
-#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
-        if (core != xPortGetCoreID()) {
-            /* Scheduling the IPC callback accounts for any active idle slice. */
-            if (esp_ipc_call_blocking(core, sample_cpu_idle, &current[core]) != ESP_OK) {
-                return;
-            }
-            continue;
-        }
-#endif
-        sample_cpu_idle(&current[core]);
+static void log_runtime_usage(void *arg)
+{
+    (void)arg;
+    const int64_t now = esp_timer_get_time();
+    const uint64_t elapsed = (uint64_t)(now - previous_cpu_sample_us);
+    previous_cpu_sample_us = now;
+    unsigned idle_tenths[2];
+    for (int core = 0; core < 2; ++core) {
+        const configRUN_TIME_COUNTER_TYPE idle = ulTaskGetIdleRunTimeCounterForCore(core);
+        const uint64_t idle_delta = idle - previous_idle[core];
+        previous_idle[core] = idle;
+        /* Counters are updated on task switches, so sampling can straddle a
+         * tick on the other core. Bound the displayed percentage to 100%. */
+        idle_tenths[core] = elapsed ? (unsigned)(idle_delta * 1000 / elapsed) : 0;
+        if (idle_tenths[core] > 1000) idle_tenths[core] = 1000;
     }
-
-    if (s_previous_idle[0].time_us) {
-        for (unsigned core = 0; core < CONFIG_FREERTOS_NUMBER_OF_CORES; ++core) {
-            const uint64_t elapsed = current[core].time_us - s_previous_idle[core].time_us;
-            const uint64_t idle = current[core].idle_us - s_previous_idle[core].idle_us;
-            idle_tenths[core] = idle >= elapsed ? 1000u : idle * 1000u / elapsed;
-        }
-#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
-        ESP_LOGI(BT_AV_TAG, "CPU free: core 0=%u.%u%% core 1=%u.%u%%",
-                 idle_tenths[0] / 10, idle_tenths[0] % 10,
-                 idle_tenths[1] / 10, idle_tenths[1] % 10);
-#else
-        ESP_LOGI(BT_AV_TAG, "CPU free: core 0=%u.%u%%",
-                 idle_tenths[0] / 10, idle_tenths[0] % 10);
-#endif
+    ESP_LOGI("CPU", "Idle: core0=%u.%u%% core1=%u.%u%%",
+             idle_tenths[0] / 10, idle_tenths[0] % 10,
+             idle_tenths[1] / 10, idle_tenths[1] % 10);
+#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
+    audio_sink_writer_stats_t writer;
+    if (audio_sink_srv_take_writer_stats(&writer)) {
+        ESP_LOGI("CPU", "Writer compute: avg=%" PRIu32 ".%" PRIu32 "%% peak=%" PRIu32 ".%" PRIu32
+                 "%% PCM=%" PRIu32 " frames underflows=%" PRIu32 " overflows=%" PRIu32
+                 " dropped=%" PRIu32 " frames stack_free_min=%" PRIu32 " B",
+                 writer.avg_percent_tenths / 10, writer.avg_percent_tenths % 10,
+                 writer.peak_percent_tenths / 10, writer.peak_percent_tenths % 10,
+                 writer.pcm_frames, writer.underflows, writer.overflows,
+                 writer.dropped_frames, writer.stack_free_min);
     }
-    memcpy(s_previous_idle, current, sizeof(s_previous_idle));
+#endif
+    log_heap_usage("periodic");
 }
 
-static void queue_cpu_headroom_report(void *arg)
+static void start_runtime_usage_log(void)
 {
-    bt_app_work_dispatch(report_cpu_headroom, 0, NULL, 0, NULL, NULL);
-}
-
-static void start_cpu_headroom_log(void)
-{
+    log_heap_usage("initialized");
+    previous_cpu_sample_us = esp_timer_get_time();
+    for (int core = 0; core < 2; ++core) {
+        previous_idle[core] = ulTaskGetIdleRunTimeCounterForCore(core);
+    }
     const esp_timer_create_args_t args = {
-        .callback = queue_cpu_headroom_report,
-        .name = "cpu_headroom",
+        .callback = log_runtime_usage,
+        .name = "runtime_usage",
         .skip_unhandled_events = true,
     };
     esp_timer_handle_t timer;
     esp_err_t err = esp_timer_create(&args, &timer);
     if (err == ESP_OK) {
         err = esp_timer_start_periodic(timer, 5000000);
-        if (err == ESP_OK) {
-            queue_cpu_headroom_report(NULL);
-        } else {
-            esp_timer_delete(timer);
-        }
+        if (err != ESP_OK) esp_timer_delete(timer);
     }
-    if (err != ESP_OK) {
-        ESP_LOGW(BT_AV_TAG, "CPU headroom timer failed: %s", esp_err_to_name(err));
-    }
+    if (err != ESP_OK) ESP_LOGW("MEMORY", "Runtime logging failed: %s", esp_err_to_name(err));
 }
-#endif
 
 void app_main(void)
 {
+    log_heap_usage("boot");
     s_a2dp_raw_mux = xSemaphoreCreateMutex();
     assert(s_a2dp_raw_mux != NULL);
     ESP_ERROR_CHECK(bredr_app_common_init());
@@ -853,7 +842,5 @@ void app_main(void)
     bt_app_task_start_up();
     /* bluetooth device name, connection mode and profile set up */
     bt_app_work_dispatch(bt_av_hdl_stack_evt, BT_APP_EVT_STACK_UP, NULL, 0, NULL, NULL);
-#ifdef REPORT_CPU_HEADROOM
-    start_cpu_headroom_log();
-#endif
+    start_runtime_usage_log();
 }
