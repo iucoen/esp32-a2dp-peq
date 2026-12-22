@@ -207,6 +207,35 @@ static bool send_output(const uint32_t *buf, size_t size)
     return true;
 }
 
+static inline int32_t add_two_db(int32_t y)
+{
+    /* Multiply by 1.2578125, or ~1.9923 dB */
+    return y + (y >> 2) + (y >> 7);
+}
+
+static inline int32_t add_three_db(int32_t y)
+{
+    /* Multiply by (1.2578125 + 0.15625 = 1.4140625), or ~3.0094 dB */
+    return add_two_db(y) + (y >> 3) + (y >> 5);
+}
+
+static inline int32_t apply_fixed_gain(int32_t sample)
+{
+    /* Attenuate first so the correction has headroom at full scale. */
+    int32_t y = sample >> CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_SHIFT;
+
+#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ADD_2_DB
+    y = add_two_db(y);
+#elif CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ADD_3_DB
+    y = add_three_db(y);
+#elif CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ADD_4_DB
+    y = add_two_db(y);
+    y = add_two_db(y);
+#endif
+
+    return y;
+}
+
 /* The PCM ringbuffer contains aligned stereo frames. */
 static bool write_pcm_frames(const pcm_frame_t *data, size_t frames)
 {
@@ -221,8 +250,8 @@ static bool write_pcm_frames(const pcm_frame_t *data, size_t frames)
         const int16_t input[2] = {data[i].left, data[i].right};
         int32_t output[2];
         audio_eq_process(input, output);
-        output[0] >>= CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_SHIFT;
-        output[1] >>= CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_SHIFT;
+        output[0] = apply_fixed_gain(output[0]);
+        output[1] = apply_fixed_gain(output[1]);
         uint32_t *dst = out + OUTPUT_WORDS_PER_FRAME * n++;
 #if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
         spdif_frame(dst, output[0], output[1]);

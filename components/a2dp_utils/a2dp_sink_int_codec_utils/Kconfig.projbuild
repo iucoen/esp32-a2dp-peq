@@ -49,19 +49,48 @@ menu "A2DP Sink Internal Codec Example Configuration"
         config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_0_DB
             bool "0 dB (unity gain)"
 
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_3_DB
+            bool "-3 dB"
+
         config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_6_DB
             bool "-6 dB (half amplitude)"
 
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_10_DB
+            bool "-10 dB"
+
         config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_12_DB
             bool "-12 dB (quarter amplitude)"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_15_DB
+            bool "-15 dB"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_18_DB
+            bool "-18 dB (one-eighth amplitude)"
+
+        config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_20_DB
+            bool "-20 dB"
     endchoice
 
     config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_SHIFT
         int
         depends on EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
-        default 1 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_6_DB
-        default 2 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_12_DB
+        default 1 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_3_DB || EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_6_DB
+        default 2 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_10_DB || EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_12_DB
+        default 3 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_15_DB || EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_18_DB
+        default 4 if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_20_DB
         default 0
+
+    config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ADD_2_DB
+        bool
+        default y if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_10_DB
+
+    config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ADD_3_DB
+        bool
+        default y if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_3_DB || EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_15_DB
+
+    config EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ADD_4_DB
+        bool
+        default y if EXAMPLE_A2DP_SINK_OUTPUT_GAIN_MINUS_20_DB
 
     config EXAMPLE_I2S_BCK_PIN
         int "I2S bit clock (BCLK) GPIO"
