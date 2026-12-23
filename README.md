@@ -22,7 +22,8 @@ and supports I²S and S/PDIF; the unused internal-DAC and discard backends were
 removed. BLE EQ and NVS configuration also live in `main`.
 
 A single five-second ESP timer logs internal heap usage, both cores' idle
-percentages on one CPU line, and new digital-writer diagnostic snapshots.
+percentages on one CPU line, resampler compute usage when active, and new
+digital-writer diagnostic snapshots.
 Writer snapshots include average/peak compute cost excluding DMA waits, PCM
 fill, underflows, overflows, dropped frames, and stack headroom. The writer
 tracks these values without logging them itself; no logger task is added.

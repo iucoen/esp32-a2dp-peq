@@ -57,6 +57,7 @@ static struct {
     uint64_t total_cycles;
     unsigned blocks;
 } s_resample_compute;
+static portMUX_TYPE s_resample_compute_lock = portMUX_INITIALIZER_UNLOCKED;
 /* device name */
 static const char local_device_name[] = CONFIG_RECEIVER_LOCAL_DEVICE_NAME;
 
@@ -171,7 +172,9 @@ static void bt_app_audio_decoder_close(void)
     s_pcm_channels = 0;
     s_resample_enabled = false;
     resample_48k_reset();
+    portENTER_CRITICAL(&s_resample_compute_lock);
     memset(&s_resample_compute, 0, sizeof(s_resample_compute));
+    portEXIT_CRITICAL(&s_resample_compute_lock);
     if (!s_dec_opened) {
         return;
     }
@@ -257,24 +260,13 @@ static void bt_app_resample_block_done(void)
 {
     const uint32_t cycles = s_resample_compute.block_cycles;
     s_resample_compute.block_cycles = 0;
+    portENTER_CRITICAL(&s_resample_compute_lock);
     s_resample_compute.total_cycles += cycles;
     if (cycles > s_resample_compute.peak_cycles) {
         s_resample_compute.peak_cycles = cycles;
     }
-
-    /* Normalize by the time represented by the output blocks. */
-    const unsigned report_blocks = 5u * 44100u / RESAMPLE_48K_OUTPUT_FRAMES;
-    if (++s_resample_compute.blocks < report_blocks) {
-        return;
-    }
-    const uint64_t block_budget = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * UINT64_C(1000000)
-                                  * RESAMPLE_48K_OUTPUT_FRAMES / 44100u;
-    const uint32_t avg = s_resample_compute.total_cycles * 1000u / (report_blocks * block_budget);
-    const uint32_t peak = s_resample_compute.peak_cycles * UINT64_C(1000) / block_budget;
-    ESP_LOGI(BT_AV_TAG, "Resampler compute: avg=%" PRIu32 ".%" PRIu32
-             "%% peak=%" PRIu32 ".%" PRIu32 "%% of core 0",
-             avg / 10, avg % 10, peak / 10, peak % 10);
-    memset(&s_resample_compute, 0, sizeof(s_resample_compute));
+    ++s_resample_compute.blocks;
+    portEXIT_CRITICAL(&s_resample_compute_lock);
 }
 
 static void bt_app_digital_pcm_output(const int16_t *samples, size_t frames)
@@ -767,6 +759,29 @@ static void log_heap_usage(void *phase)
 static configRUN_TIME_COUNTER_TYPE previous_idle[2];
 static int64_t previous_cpu_sample_us;
 
+static void log_resampler_usage(void)
+{
+    portENTER_CRITICAL(&s_resample_compute_lock);
+    const uint64_t total_cycles = s_resample_compute.total_cycles;
+    const uint32_t peak_cycles = s_resample_compute.peak_cycles;
+    const unsigned blocks = s_resample_compute.blocks;
+    s_resample_compute.total_cycles = 0;
+    s_resample_compute.peak_cycles = 0;
+    s_resample_compute.blocks = 0;
+    /* Keep the decoder's partial block for the next completed-block sample. */
+    portEXIT_CRITICAL(&s_resample_compute_lock);
+    if (!blocks) return;
+
+    /* Normalize by the audio duration of the completed output blocks. */
+    const uint64_t block_budget = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * UINT64_C(1000000)
+                                  * RESAMPLE_48K_OUTPUT_FRAMES / 44100u;
+    const uint32_t avg = total_cycles * 1000u / (blocks * block_budget);
+    const uint32_t peak = peak_cycles * UINT64_C(1000) / block_budget;
+    ESP_LOGI("CPU", "Resampler compute: avg=%" PRIu32 ".%" PRIu32
+             "%% peak=%" PRIu32 ".%" PRIu32 "%% of core 0",
+             avg / 10, avg % 10, peak / 10, peak % 10);
+}
+
 static void log_runtime_usage(void *arg)
 {
     (void)arg;
@@ -786,6 +801,7 @@ static void log_runtime_usage(void *arg)
     ESP_LOGI("CPU", "Idle: core0=%u.%u%% core1=%u.%u%%",
              idle_tenths[0] / 10, idle_tenths[0] % 10,
              idle_tenths[1] / 10, idle_tenths[1] % 10);
+    log_resampler_usage();
     audio_sink_writer_stats_t writer;
     if (audio_sink_srv_take_writer_stats(&writer)) {
         ESP_LOGI("CPU", "Writer compute: avg=%" PRIu32 ".%" PRIu32 "%% peak=%" PRIu32 ".%" PRIu32
