@@ -31,10 +31,8 @@
 #include "audio_sink_service.h"
 #include "audio_eq.h"
 
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
 #include "esp_cpu.h"
 #include "resample_48k.h"
-#endif
 
 #define BT_AV_TAG                    "BT_AV"
 
@@ -51,7 +49,6 @@ static bool s_a2dp_raw_started;
 static uint32_t s_a2dp_raw_pkt_cnt;
 static esp_audio_dec_handle_t s_dec_hdl;
 static bool s_dec_opened;
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
 static unsigned s_pcm_channels;
 static bool s_resample_enabled;
 static struct {
@@ -60,9 +57,8 @@ static struct {
     uint64_t total_cycles;
     unsigned blocks;
 } s_resample_compute;
-#endif
 /* device name */
-static const char local_device_name[] = CONFIG_EXAMPLE_LOCAL_DEVICE_NAME;
+static const char local_device_name[] = CONFIG_RECEIVER_LOCAL_DEVICE_NAME;
 
 /* event for stack up */
 enum {
@@ -172,12 +168,10 @@ static int bt_app_mcc_get_channel_count(const esp_a2d_mcc_t *mcc)
 
 static void bt_app_audio_decoder_close(void)
 {
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
     s_pcm_channels = 0;
     s_resample_enabled = false;
     resample_48k_reset();
     memset(&s_resample_compute, 0, sizeof(s_resample_compute));
-#endif
     if (!s_dec_opened) {
         return;
     }
@@ -202,12 +196,10 @@ static esp_audio_err_t bt_app_audio_decoder_apply_mcc(const esp_a2d_mcc_t *mcc)
 
     const int sample_rate = bt_app_mcc_get_sample_rate(mcc);
     const int channels = bt_app_mcc_get_channel_count(mcc);
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
     if (sample_rate != 44100 && sample_rate != 48000) {
         ESP_LOGW(BT_AV_TAG, "Unsupported A2DP rate for digital output: %d Hz", sample_rate);
         return ESP_AUDIO_ERR_FAIL;
     }
-#endif
 
     if (mcc->type == ESP_A2D_MCT_SBC) {
         esp_sbc_dec_cfg_t sbc_cfg = ESP_SBC_DEC_CONFIG_DEFAULT();
@@ -252,18 +244,15 @@ static esp_audio_err_t bt_app_audio_decoder_apply_mcc(const esp_a2d_mcc_t *mcc)
                  (uint32_t)aac_cfg.sample_rate, aac_cfg.channel, aac_cfg.aac_plus_enable);
     }
 
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
     s_pcm_channels = channels;
     s_resample_enabled = sample_rate == 48000;
     if (s_resample_enabled) {
         ESP_LOGI(BT_AV_TAG, "Resampling 48000 Hz PCM to 44100 Hz");
     }
-#endif
     s_dec_opened = true;
     return ESP_AUDIO_ERR_OK;
 }
 
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
 static void bt_app_resample_block_done(void)
 {
     const uint32_t cycles = s_resample_compute.block_cycles;
@@ -308,14 +297,12 @@ static void bt_app_digital_pcm_output(const int16_t *samples, size_t frames)
         frames -= count;
     }
 }
-#endif
 
 static void bt_app_decoded_pcm_output(const uint8_t *data, size_t bytes)
 {
     if (!bytes) {
         return;
     }
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
     const size_t frame_bytes = s_pcm_channels * sizeof(int16_t);
     if (bytes % frame_bytes) {
         ESP_LOGE(BT_AV_TAG, "Decoder output is not a whole number of PCM frames");
@@ -339,9 +326,6 @@ static void bt_app_decoded_pcm_output(const uint8_t *data, size_t bytes)
         input += consumed * s_pcm_channels;
         frames -= consumed;
     }
-#else
-    audio_sink_srv_data_output(data, bytes);
-#endif
 }
 
 static void bt_app_a2d_raw_audio_task(void *arg)
@@ -539,9 +523,9 @@ static void bt_app_enable_discovery(void)
     /* Set the discovery device class, preserving profile service bits. */
     esp_bt_cod_t cod = {
         .major = ESP_BT_COD_MAJOR_DEV_AV,
-#if CONFIG_EXAMPLE_DEVICE_TYPE_HEADPHONES
+#if CONFIG_RECEIVER_DEVICE_TYPE_HEADPHONES
         .minor = 0x06, /* Headphones */
-#elif CONFIG_EXAMPLE_DEVICE_TYPE_HIFI_AUDIO
+#elif CONFIG_RECEIVER_DEVICE_TYPE_HIFI_AUDIO
         .minor = 0x0a, /* Hi-Fi Audio */
 #else
         .minor = 0x05, /* Loudspeaker */
@@ -553,9 +537,9 @@ static void bt_app_enable_discovery(void)
     ESP_ERROR_CHECK(esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE,
                                             ESP_BT_GENERAL_DISCOVERABLE));
     /* Bluetooth SIG Appearance values for the BLE side of this identity. */
-#if CONFIG_EXAMPLE_DEVICE_TYPE_HEADPHONES
+#if CONFIG_RECEIVER_DEVICE_TYPE_HEADPHONES
     const uint16_t appearance = 0x0943; /* Headphones */
-#elif CONFIG_EXAMPLE_DEVICE_TYPE_HIFI_AUDIO
+#elif CONFIG_RECEIVER_DEVICE_TYPE_HIFI_AUDIO
     const uint16_t appearance = 0x0840; /* Generic Audio Sink */
 #else
     const uint16_t appearance = 0x0841; /* Standalone Speaker */
@@ -719,9 +703,7 @@ static void bt_app_avrc_tg_cb(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param
     if (event == ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT) {
         s_volume = param->set_abs_vol.volume & 0x7f;
         uint16_t gain = volume_gain(s_volume);
-#if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL)
         audio_sink_srv_set_gain(gain);
-#endif
         ESP_LOGI(BT_AV_TAG, "Volume requested: %u, linear gain: (%u/65536)", s_volume, gain);
     } else if (event == ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT &&
                param->reg_ntf.event_id == ESP_AVRC_RN_VOLUME_CHANGE) {
@@ -804,7 +786,6 @@ static void log_runtime_usage(void *arg)
     ESP_LOGI("CPU", "Idle: core0=%u.%u%% core1=%u.%u%%",
              idle_tenths[0] / 10, idle_tenths[0] % 10,
              idle_tenths[1] / 10, idle_tenths[1] % 10);
-#ifdef CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL
     audio_sink_writer_stats_t writer;
     if (audio_sink_srv_take_writer_stats(&writer)) {
         ESP_LOGI("CPU", "Writer compute: avg=%" PRIu32 ".%" PRIu32 "%% peak=%" PRIu32 ".%" PRIu32
@@ -815,7 +796,6 @@ static void log_runtime_usage(void *arg)
                  writer.pcm_frames, writer.underflows, writer.overflows,
                  writer.dropped_frames, writer.stack_free_min);
     }
-#endif
     log_heap_usage("periodic");
 }
 

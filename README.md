@@ -150,7 +150,7 @@ idf.py -p PORT flash monitor
 
 ## Example Output
 
-After the program is started, the example starts inquiry scan and page scan, awaiting being discovered and connected. Other Bluetooth devices can discover the receiver under the name configured in menuconfig (`CONFIG_EXAMPLE_LOCAL_DEVICE_NAME`). A smartphone or another ESP-IDF example of A2DP source can be used to connect to the local device.
+After the program is started, the example starts inquiry scan and page scan, awaiting being discovered and connected. Other Bluetooth devices can discover the receiver under the name configured in menuconfig (`CONFIG_RECEIVER_LOCAL_DEVICE_NAME`). A smartphone or another ESP-IDF example of A2DP source can be used to connect to the local device.
 
 Once A2DP connection is set up, there will be a notification message with the remote device's bluetooth MAC address like the following:
 

@@ -20,20 +20,19 @@
 #include "audio_sink_service.h"
 #include "audio_dsp_profiles.h"
 
-#if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL)
 
 /* The decoder task supplies 16-bit stereo PCM at 44.1 kHz. */
 #define PCM_RATE 44100
 #define OUTPUT_CHUNK_FRAMES 64
-#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
+#if CONFIG_AUDIO_OUTPUT_SPDIF
 #define OUTPUT_NAME "S/PDIF"
 #define OUTPUT_WORDS_PER_FRAME 4
 #else
 #define OUTPUT_NAME "I2S"
 #define OUTPUT_WORDS_PER_FRAME 2
-_Static_assert(CONFIG_EXAMPLE_I2S_BCK_PIN != CONFIG_EXAMPLE_I2S_LRCK_PIN &&
-               CONFIG_EXAMPLE_I2S_BCK_PIN != CONFIG_EXAMPLE_I2S_DATA_PIN &&
-               CONFIG_EXAMPLE_I2S_LRCK_PIN != CONFIG_EXAMPLE_I2S_DATA_PIN,
+_Static_assert(CONFIG_AUDIO_OUTPUT_I2S_BCK_PIN != CONFIG_AUDIO_OUTPUT_I2S_LRCK_PIN &&
+               CONFIG_AUDIO_OUTPUT_I2S_BCK_PIN != CONFIG_AUDIO_OUTPUT_I2S_DATA_PIN &&
+               CONFIG_AUDIO_OUTPUT_I2S_LRCK_PIN != CONFIG_AUDIO_OUTPUT_I2S_DATA_PIN,
                "I2S requires distinct GPIOs for BCLK, WS, and DOUT");
 #endif
 typedef struct __attribute__((aligned(4), may_alias)) {
@@ -141,7 +140,7 @@ void audio_sink_srv_set_gain(uint16_t gain)
     atomic_store_explicit(&s_gain, gain, memory_order_relaxed);
 }
 
-#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
+#if CONFIG_AUDIO_OUTPUT_SPDIF
 /* Owned by the writer task; reset when a new service is opened. */
 static unsigned s_block_frame;
 
@@ -281,18 +280,18 @@ static inline int32_t apply_pcm_gain(int32_t sample, pcm_gain_t gain)
     }
 }
 
-#if CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO >= 0
+#if CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO >= 0
 #define GAIN_SWITCH_DEBOUNCE_US 20000
 #define GAIN_SWITCH_RAMP_SHIFT 7
 #define GAIN_SWITCH_RAMP_FRAMES (1 << GAIN_SWITCH_RAMP_SHIFT)
 
-_Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO),
+_Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO),
                "The gain switch requires a GPIO with an internal pull-up");
-_Static_assert(CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO != CONFIG_EXAMPLE_I2S_DATA_PIN,
+_Static_assert(CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO != CONFIG_AUDIO_OUTPUT_I2S_DATA_PIN,
                "The gain switch GPIO must differ from the audio data GPIO");
-#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_I2S
-_Static_assert(CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO != CONFIG_EXAMPLE_I2S_BCK_PIN &&
-               CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO != CONFIG_EXAMPLE_I2S_LRCK_PIN,
+#if CONFIG_AUDIO_OUTPUT_I2S
+_Static_assert(CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO != CONFIG_AUDIO_OUTPUT_I2S_BCK_PIN &&
+               CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO != CONFIG_AUDIO_OUTPUT_I2S_LRCK_PIN,
                "The gain switch GPIO must differ from the I2S clock GPIOs");
 #endif
 
@@ -306,7 +305,7 @@ static struct {
 
 static void poll_gain_switch(void)
 {
-    bool on = gpio_get_level(CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO) == 0;
+    bool on = gpio_get_level(CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO) == 0;
     int64_t now = esp_timer_get_time();
     if (on != s_gain_switch.candidate_on) {
         s_gain_switch.candidate_on = on;
@@ -332,9 +331,9 @@ static inline int32_t apply_switched_gain(int32_t sample, pcm_gain_t off_gain,
 static bool write_pcm_frames(const pcm_frame_t *data, size_t frames, size_t *pending_frames)
 {
     static uint32_t out[OUTPUT_CHUNK_FRAMES * OUTPUT_WORDS_PER_FRAME];
-    const pcm_gain_t off_gain = pcm_gain_plan(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_DB);
-#if CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO >= 0
-    const pcm_gain_t on_gain = pcm_gain_plan(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_ON_DB);
+    const pcm_gain_t off_gain = pcm_gain_plan(CONFIG_AUDIO_OUTPUT_GAIN_DB);
+#if CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO >= 0
+    const pcm_gain_t on_gain = pcm_gain_plan(CONFIG_AUDIO_OUTPUT_HIGH_GAIN_DB);
 #endif
     size_t n = 0;
     uint32_t compute_start = esp_cpu_get_cycle_count();
@@ -342,14 +341,14 @@ static bool write_pcm_frames(const pcm_frame_t *data, size_t frames, size_t *pen
         if (n == 0) {
             audio_eq_profiles_prepare(PCM_RATE);
             audio_eq_set_volume(atomic_load_explicit(&s_gain, memory_order_relaxed));
-#if CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO >= 0
+#if CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO >= 0
             poll_gain_switch();
 #endif
         }
         const int16_t input[2] = {data[i].left, data[i].right};
         int32_t output[2];
         audio_eq_process(input, output);
-#if CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO >= 0
+#if CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO >= 0
         int target = s_gain_switch.on ? GAIN_SWITCH_RAMP_FRAMES : 0;
         if (s_gain_switch.mix != target) {
             s_gain_switch.mix += s_gain_switch.on ? 1 : -1;
@@ -361,7 +360,7 @@ static bool write_pcm_frames(const pcm_frame_t *data, size_t frames, size_t *pen
         output[1] = apply_pcm_gain(output[1], off_gain);
 #endif
         uint32_t *dst = out + OUTPUT_WORDS_PER_FRAME * n++;
-#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
+#if CONFIG_AUDIO_OUTPUT_SPDIF
         spdif_frame(dst, output[0], output[1]);
 #else
         dst[0] = (uint32_t)output[0];
@@ -387,7 +386,7 @@ static void write_pcm(const uint8_t *data, size_t size)
     bool written = write_pcm_frames((const pcm_frame_t *)data, pending_frames, &pending_frames);
     /* A failed DMA write drops the unsubmitted remainder of this ring item. */
     atomic_fetch_sub(&s_i2s_cb.pending_pcm_frames, pending_frames);
-#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
+#if CONFIG_AUDIO_OUTPUT_SPDIF
     if (!written) {
         s_block_frame = 0;
     }
@@ -415,7 +414,7 @@ static void audio_sink_srv_i2s_task_handler(void *arg)
     const size_t item_size_upto = 360 * sizeof(pcm_frame_t);
 
     audio_eq_profiles_reset();
-#if CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO >= 0
+#if CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO >= 0
     memset(&s_gain_switch, 0, sizeof(s_gain_switch));
 #endif
     for (;;) {
@@ -459,7 +458,7 @@ void audio_sink_srv_open(void)
     }
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
-#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
+#if CONFIG_AUDIO_OUTPUT_SPDIF
     /* Each PCM stereo frame occupies two 32-bit stereo I2S frames.
      * Preserve the original DMA duration where the 4092-byte limit allows. */
     chan_cfg.dma_frame_num = chan_cfg.dma_frame_num <= 255 ?
@@ -467,7 +466,7 @@ void audio_sink_srv_open(void)
     s_block_frame = 0;
 #endif
     i2s_std_config_t std_cfg = {
-#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
+#if CONFIG_AUDIO_OUTPUT_SPDIF
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(PCM_RATE * 2),
         .slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
 #else
@@ -476,14 +475,14 @@ void audio_sink_srv_open(void)
 #endif
         .gpio_cfg = {
             .mclk = I2S_GPIO_UNUSED,
-#if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
+#if CONFIG_AUDIO_OUTPUT_SPDIF
             .bclk = I2S_GPIO_UNUSED,
             .ws = I2S_GPIO_UNUSED,
 #else
-            .bclk = CONFIG_EXAMPLE_I2S_BCK_PIN,
-            .ws = CONFIG_EXAMPLE_I2S_LRCK_PIN,
+            .bclk = CONFIG_AUDIO_OUTPUT_I2S_BCK_PIN,
+            .ws = CONFIG_AUDIO_OUTPUT_I2S_LRCK_PIN,
 #endif
-            .dout = CONFIG_EXAMPLE_I2S_DATA_PIN,
+            .dout = CONFIG_AUDIO_OUTPUT_I2S_DATA_PIN,
             .din = I2S_GPIO_UNUSED,
             .invert_flags = {
                 .mclk_inv = false,
@@ -499,9 +498,9 @@ void audio_sink_srv_open(void)
     ESP_ERROR_CHECK(i2s_channel_get_info(s_i2s_cb.tx_chan, &info));
     s_i2s_cb.dma_pcm_frames = info.total_dma_buf_size /
                               (OUTPUT_WORDS_PER_FRAME * sizeof(uint32_t));
-#if CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO >= 0
+#if CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO >= 0
     const gpio_config_t gain_switch_gpio = {
-        .pin_bit_mask = UINT64_C(1) << CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO,
+        .pin_bit_mask = UINT64_C(1) << CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO,
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
@@ -536,8 +535,8 @@ void audio_sink_srv_close(void)
     }
     if (s_i2s_cb.chan_st == CHANNEL_STATUS_OPENED) {
         ESP_ERROR_CHECK(i2s_del_channel(s_i2s_cb.tx_chan));
-#if CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO >= 0
-        ESP_ERROR_CHECK(gpio_reset_pin(CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO));
+#if CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO >= 0
+        ESP_ERROR_CHECK(gpio_reset_pin(CONFIG_AUDIO_OUTPUT_GAIN_SWITCH_GPIO));
 #endif
         s_i2s_cb.chan_st = CHANNEL_STATUS_IDLE;
     }
@@ -665,5 +664,3 @@ size_t audio_sink_srv_data_output(const uint8_t *data, size_t size)
     }
     return enqueue_pcm(data, size / sizeof(pcm_frame_t)) * sizeof(pcm_frame_t);
 }
-
-#endif /* defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL) */

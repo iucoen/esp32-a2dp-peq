@@ -1,30 +1,15 @@
-# Classic A2DP and BLE EQ control share the dual-mode Bluetooth controller.
+# This file was generated using idf.py save-defconfig or menuconfig [D] key. It can be edited manually.
+# Espressif IoT Development Framework (ESP-IDF) 6.1.1 Project Minimal Configuration
+#
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_BT_ENABLED=y
-CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=n
-CONFIG_BT_BLUEDROID_ENABLED=y
 CONFIG_BT_CLASSIC_ENABLED=y
 CONFIG_BT_A2DP_ENABLE=y
-CONFIG_BT_BLE_ENABLED=y
 CONFIG_BT_A2DP_USE_EXTERNAL_CODEC=y
-CONFIG_BT_A2DP_SEP_NUM_MAX=2
 CONFIG_BT_A2DP_CODEC_AAC_ENABLED=y
-
-# Split at the PCM ringbuffer: Bluetooth/decoder on core 0, writer/DSP on core 1.
-CONFIG_FREERTOS_UNICORE=n
-
-# Report idle time for each CPU.
+CONFIG_BTDM_CTRL_MODE_BTDM=y
+CONFIG_BTDM_CTRL_BLE_MAX_CONN=1
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64=y
-CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER=y
-
-# BLE GATT configures persistent PEQ profiles alongside Classic A2DP.
-CONFIG_BTDM_CTRL_MODE_BTDM=y
-CONFIG_BT_GATTS_ENABLE=y
-CONFIG_BTDM_CTRL_BLE_MAX_CONN=1
-
-# Dual-mode Bluetooth exceeds the original 1 MiB application partition.
-CONFIG_PARTITION_TABLE_SINGLE_APP=n
-CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
-
-# Optimize the audio pipeline for real-time throughput.
-CONFIG_COMPILER_OPTIMIZATION_PERF=y
