@@ -11,7 +11,6 @@
 #include "esp_log.h"
 #include "esp_cpu.h"
 #include "esp_timer.h"
-#include <inttypes.h>
 #include "esp_a2dp_api.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -74,12 +73,27 @@ static void audio_sink_srv_i2s_task_handler(void *arg);
 /* audio sink service for i2s control block */
 static audio_sink_srv_i2s_cb_t s_i2s_cb;
 static _Atomic uint16_t s_gain = 65535;
-/* Temporary playback diagnostics: no allocation, one report per five seconds. */
+/* Playback diagnostics: no allocation, one snapshot per five seconds. */
 static _Atomic uint32_t s_pcm_overflows, s_pcm_dropped_frames;
 static uint32_t s_pcm_underflows;
 static uint64_t s_compute_cycles, s_compute_frames;
 static uint32_t s_peak_cycles_per_frame;
 static int64_t s_last_compute_report;
+static portMUX_TYPE s_writer_stats_lock = portMUX_INITIALIZER_UNLOCKED;
+static audio_sink_writer_stats_t s_writer_stats;
+static bool s_writer_stats_ready;
+
+bool audio_sink_srv_take_writer_stats(audio_sink_writer_stats_t *stats)
+{
+    portENTER_CRITICAL(&s_writer_stats_lock);
+    bool ready = s_writer_stats_ready;
+    if (ready) {
+        *stats = s_writer_stats;
+        s_writer_stats_ready = false;
+    }
+    portEXIT_CRITICAL(&s_writer_stats_lock);
+    return ready;
+}
 
 static void record_compute(size_t frames, uint32_t cycles)
 {
@@ -90,7 +104,7 @@ static void record_compute(size_t frames, uint32_t cycles)
     if (per_frame > s_peak_cycles_per_frame) s_peak_cycles_per_frame = per_frame;
 }
 
-static void report_compute(void)
+static void update_compute_stats(void)
 {
     int64_t now = esp_timer_get_time();
     if (now - s_last_compute_report < 5000000 || !s_compute_frames) return;
@@ -99,14 +113,19 @@ static void report_compute(void)
     uint32_t peak = (uint64_t)s_peak_cycles_per_frame * PCM_RATE * 1000 / hz;
     size_t bytes = 0;
     vRingbufferGetInfo(s_i2s_cb.ringbuf, NULL, NULL, NULL, NULL, &bytes);
-    ESP_LOGI(AUDIO_SNK_SRV_I2S_TAG,
-             "Writer compute: avg=%" PRIu32 ".%" PRIu32 "%% peak=%" PRIu32 ".%" PRIu32
-             "%% PCM=%u samples underflows=%" PRIu32 " overflows=%" PRIu32 " dropped=%" PRIu32
-             " samples stack_free_min=%u B",
-             avg / 10, avg % 10, peak / 10, peak % 10,
-             (unsigned)(bytes / sizeof(pcm_frame_t)), s_pcm_underflows,
-             atomic_exchange(&s_pcm_overflows, 0), atomic_exchange(&s_pcm_dropped_frames, 0),
-             (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    const audio_sink_writer_stats_t stats = {
+        .avg_percent_tenths = avg,
+        .peak_percent_tenths = peak,
+        .pcm_frames = bytes / sizeof(pcm_frame_t),
+        .underflows = s_pcm_underflows,
+        .overflows = atomic_exchange(&s_pcm_overflows, 0),
+        .dropped_frames = atomic_exchange(&s_pcm_dropped_frames, 0),
+        .stack_free_min = uxTaskGetStackHighWaterMark(NULL),
+    };
+    portENTER_CRITICAL(&s_writer_stats_lock);
+    s_writer_stats = stats;
+    s_writer_stats_ready = true;
+    portEXIT_CRITICAL(&s_writer_stats_lock);
     s_compute_cycles = s_compute_frames = 0;
     s_peak_cycles_per_frame = s_pcm_underflows = 0;
     s_last_compute_report = now;
@@ -362,7 +381,7 @@ static void write_pcm(const uint8_t *data, size_t size)
 #else
     (void)written;
 #endif
-    report_compute();
+    update_compute_stats();
 }
 
 
