@@ -27,8 +27,6 @@
 #include "bt_app_core_utils.h"
 #include "bredr_app_common_utils.h"
 #include "a2dp_sink_common_utils.h"
-#include "a2dp_utils_tags.h"
-#include "a2dp_sink_int_codec_utils.h"
 #include "a2dp_sink_ext_codec_utils.h"
 #include "audio_sink_service.h"
 #include "audio_eq.h"
@@ -37,6 +35,8 @@
 #include "esp_cpu.h"
 #include "resample_48k.h"
 #endif
+
+#define BT_AV_TAG                    "BT_AV"
 
 #define BT_A2DP_RAW_Q_DEPTH           24
 #define BT_A2DP_DECODE_TASK_STACK     (2 * 1024)
@@ -616,16 +616,27 @@ static void bt_app_a2d_hdl(uint16_t event, void *param)
         break;
     }
     case ESP_A2D_CONNECTION_STATE_EVT: {
+        static const char *const states[] = {"Disconnected", "Connecting", "Connected", "Disconnecting"};
+        const uint8_t *bda = a2d->conn_stat.remote_bda;
+        ESP_LOGI(BT_AV_TAG, "A2DP connection state: %s, [%02x:%02x:%02x:%02x:%02x:%02x]",
+                 states[a2d->conn_stat.state], bda[0], bda[1], bda[2], bda[3], bda[4], bda[5]);
         if (a2d->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
             bt_a2d_sink_ext_codec_postproc_flush();
-        }
-        if (a2d->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+            esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
+            audio_sink_srv_stop();
+            audio_sink_srv_close();
+        } else if (a2d->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
             bt_app_log_device_class("Connected");
+            esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
+            audio_sink_srv_start();
+        } else if (a2d->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTING) {
+            audio_sink_srv_open();
         }
-        bt_a2d_evt_int_codec_hdl(event, param);
         break;
     }
     case ESP_A2D_AUDIO_STATE_EVT: {
+        ESP_LOGI(BT_AV_TAG, "A2DP audio state: %s",
+                 a2d->audio_stat.state == ESP_A2D_AUDIO_STATE_STARTED ? "Started" : "Suspended");
         if (a2d->audio_stat.state == ESP_A2D_AUDIO_STATE_STARTED) {
             bt_a2d_sink_ext_codec_postproc_start();
         } else if (a2d->audio_stat.state == ESP_A2D_AUDIO_STATE_SUSPEND) {
@@ -634,13 +645,11 @@ static void bt_app_a2d_hdl(uint16_t event, void *param)
              * alive; the raw queue drains and the task blocks naturally. */
             ESP_LOGI(BT_AV_TAG, "A2DP suspended: keeping decoder open for resume");
         }
-        bt_a2d_evt_int_codec_hdl(event, param);
         break;
     }
     case ESP_A2D_AUDIO_CFG_EVT:
         xSemaphoreTake(s_a2dp_raw_mux, portMAX_DELAY);
         bt_app_audio_decoder_apply_mcc(&a2d->audio_cfg.mcc);
-        bt_a2d_evt_int_codec_hdl(event, param);
         xSemaphoreGive(s_a2dp_raw_mux);
         break;
     case ESP_A2D_SEP_REG_STATE_EVT: {

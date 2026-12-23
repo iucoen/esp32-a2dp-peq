@@ -1,17 +1,9 @@
-menu "A2DP Sink Internal Codec Example Configuration"
+menu "A2DP Sink Output Configuration"
     choice EXAMPLE_A2DP_SINK_OUTPUT
         prompt "A2DP Sink Output"
         default EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
         help
-            Select 3.3 V S/PDIF, three-wire I2S, internal DAC, or idle output.
-
-        config EXAMPLE_A2DP_SINK_OUTPUT_INTERNAL_DAC
-            depends on IDF_TARGET_ESP32
-            bool "Internal DAC"
-            help
-                Select this to use Internal DAC sink output,
-                note that DAC_DMA_AUTO_16BIT_ALIGN should be turned off
-                because the audio data are already 16-bit width
+            Select 3.3 V S/PDIF, three-wire I2S output.
 
         config EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
             bool "3.3 V S/PDIF"
@@ -26,11 +18,6 @@ menu "A2DP Sink Internal Codec Example Configuration"
             help
                 Output 44.1 kHz stereo PCM in 32-bit Philips I2S format.
                 The ESP32 drives bit clock, word select, and serial data.
-
-        config EXAMPLE_A2DP_SINK_OUTPUT_IDLE
-            bool "Idle Output"
-            help
-                Select this to discard a2dp sink data
 
     endchoice
 

@@ -730,23 +730,12 @@ CONFIG_EXAMPLE_DEVICE_TYPE_HEADPHONES=y
 # end of A2DP Example Configuration
 
 #
-# BR/EDR App Common Example Configuration
+# A2DP Sink Output Configuration
 #
-# default:
-CONFIG_EXAMPLE_SSP_ENABLED=y
-# end of BR/EDR App Common Example Configuration
-
-#
-# A2DP Sink Internal Codec Example Configuration
-#
-# default:
-# CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_INTERNAL_DAC is not set
 # default:
 CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF=y
 # default:
 # CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_I2S is not set
-# default:
-# CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_IDLE is not set
 # default:
 CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL=y
 # default:
@@ -773,7 +762,14 @@ CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_0_DB=y
 CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_DB=0
 # default:
 CONFIG_EXAMPLE_I2S_DATA_PIN=23
-# end of A2DP Sink Internal Codec Example Configuration
+# end of A2DP Sink Output Configuration
+
+#
+# BR/EDR App Common Example Configuration
+#
+# default:
+CONFIG_EXAMPLE_SSP_ENABLED=y
+# end of BR/EDR App Common Example Configuration
 
 #
 # Compiler options
@@ -1617,18 +1613,6 @@ CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 # default:
 CONFIG_ESP_ERR_TO_NAME_LOOKUP=y
 # end of Common ESP-related
-
-#
-# ESP-Driver:DAC Configurations
-#
-# default:
-# CONFIG_DAC_CTRL_FUNC_IN_IRAM is not set
-# default:
-# CONFIG_DAC_ISR_IRAM_SAFE is not set
-# default:
-# CONFIG_DAC_ENABLE_DEBUG_LOG is not set
-# CONFIG_DAC_DMA_AUTO_16BIT_ALIGN is not set
-# end of ESP-Driver:DAC Configurations
 
 #
 # ESP-Driver:GPIO Configurations

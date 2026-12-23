@@ -14,6 +14,13 @@ and converts it to 44.1 kHz stereo PCM before writing it to the PCM ring. The
 output task applies volume and EQ. The ESP32's I²S peripheral transmits the PCM
 over three-wire I²S or clocks the encoded S/PDIF waveform out through one GPIO.
 
+Bluedroid callbacks queue control events to the application task in `main`,
+which directly opens, starts, stops, and closes the output service. The decoder
+task submits 44.1 kHz stereo PCM directly to that service after conversion.
+The output component has no Bluetooth dependency or codec-configuration callback
+and supports I²S and S/PDIF; the unused internal-DAC and discard backends were
+removed. BLE EQ and NVS configuration also live in `main`.
+
 A single five-second ESP timer logs internal heap usage, both cores' idle
 percentages on one CPU line, and new digital-writer diagnostic snapshots.
 Writer snapshots include average/peak compute cost excluding DMA waits, PCM
@@ -24,8 +31,8 @@ tracks these values without logging them itself; no logger task is added.
 
 - [bt_app_core_utils](components/bt_app_core_utils)
 - [bredr_app_common_utils](components/bredr_app_common_utils)
-- [a2dp_sink_int_codec_utils](components/a2dp_utils/a2dp_sink_int_codec_utils),
-  including the digital output and EQ implementation
+- [audio_output](components/audio_output), the PCM ring and I2S/S/PDIF writer
+- [audio_eq.c](main/audio_eq.c), the Bluedroid BLE/NVS adapter for shared EQ
 - ESP-IDF's common `a2dp_sink_common_utils` and `a2dp_sink_ext_codec_utils`
 - [espressif/esp_audio_codec](https://components.espressif.com/components/espressif/esp_audio_codec)
 

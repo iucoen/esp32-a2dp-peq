@@ -11,7 +11,6 @@
 #include "esp_log.h"
 #include "esp_cpu.h"
 #include "esp_timer.h"
-#include "esp_a2dp_api.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -19,7 +18,7 @@
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "audio_sink_service.h"
-#include "audio_eq.h"
+#include "audio_dsp_profiles.h"
 
 #if defined(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_DIGITAL)
 
@@ -56,7 +55,12 @@ typedef struct {
     TaskHandle_t write_task_handle;   /* handle of writing task */
     RingbufHandle_t ringbuf;          /* handle of ringbuffer */
     SemaphoreHandle_t write_semaphore;/* handle of write semaphore */
-    uint16_t ringbuffer_mode;         /* ringbuffer mode */
+    _Atomic bool stopping;
+    SemaphoreHandle_t stopped;
+    /* Includes PCM in the ring and the item currently held by the writer. */
+    _Atomic uint32_t pending_pcm_frames;
+    uint32_t dma_pcm_frames;
+    _Atomic uint16_t ringbuffer_mode;         /* ringbuffer mode */
 } audio_sink_srv_i2s_cb_t;
 
 /*******************************
@@ -210,13 +214,19 @@ static inline void spdif_frame(uint32_t *dst, int32_t left, int32_t right)
 #endif
 
 /* A short write is retried from the remaining bytes. */
-static bool send_output(const uint32_t *buf, size_t size)
+static bool send_output(const uint32_t *buf, size_t size, size_t *pending_frames)
 {
     const uint8_t *p = (const uint8_t *)buf;
     while (size) {
         size_t written = 0;
         esp_err_t err = i2s_channel_write(s_i2s_cb.tx_chan, p, size, &written, 100);
         if (written > size) return false;
+        const size_t frame_bytes = OUTPUT_WORDS_PER_FRAME * sizeof(*buf);
+        configASSERT(written % frame_bytes == 0);
+        size_t frames = written / frame_bytes;
+        configASSERT(frames <= *pending_frames);
+        *pending_frames -= frames;
+        atomic_fetch_sub(&s_i2s_cb.pending_pcm_frames, frames);
         p += written;
         size -= written;
         if ((err != ESP_OK && err != ESP_ERR_TIMEOUT) || !written) {
@@ -319,7 +329,7 @@ static inline int32_t apply_switched_gain(int32_t sample, pcm_gain_t off_gain,
 #endif
 
 /* The PCM ringbuffer contains aligned stereo frames. */
-static bool write_pcm_frames(const pcm_frame_t *data, size_t frames)
+static bool write_pcm_frames(const pcm_frame_t *data, size_t frames, size_t *pending_frames)
 {
     static uint32_t out[OUTPUT_CHUNK_FRAMES * OUTPUT_WORDS_PER_FRAME];
     const pcm_gain_t off_gain = pcm_gain_plan(CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_GAIN_DB);
@@ -359,13 +369,13 @@ static bool write_pcm_frames(const pcm_frame_t *data, size_t frames)
 #endif
         if (n == OUTPUT_CHUNK_FRAMES) {
             record_compute(n, esp_cpu_get_cycle_count() - compute_start);
-            if (!send_output(out, sizeof(out))) return false;
+            if (!send_output(out, sizeof(out), pending_frames)) return false;
             n = 0;
             compute_start = esp_cpu_get_cycle_count();
         }
     }
     record_compute(n, esp_cpu_get_cycle_count() - compute_start);
-    return !n || send_output(out, n * OUTPUT_WORDS_PER_FRAME * sizeof(*out));
+    return !n || send_output(out, n * OUTPUT_WORDS_PER_FRAME * sizeof(*out), pending_frames);
 }
 
 
@@ -373,7 +383,10 @@ static void write_pcm(const uint8_t *data, size_t size)
 {
     configASSERT(size % sizeof(pcm_frame_t) == 0);
     configASSERT((uintptr_t)data % _Alignof(pcm_frame_t) == 0);
-    bool written = write_pcm_frames((const pcm_frame_t *)data, size / sizeof(pcm_frame_t));
+    size_t pending_frames = size / sizeof(pcm_frame_t);
+    bool written = write_pcm_frames((const pcm_frame_t *)data, pending_frames, &pending_frames);
+    /* A failed DMA write drops the unsubmitted remainder of this ring item. */
+    atomic_fetch_sub(&s_i2s_cb.pending_pcm_frames, pending_frames);
 #if CONFIG_EXAMPLE_A2DP_SINK_OUTPUT_SPDIF
     if (!written) {
         s_block_frame = 0;
@@ -407,7 +420,9 @@ static void audio_sink_srv_i2s_task_handler(void *arg)
 #endif
     for (;;) {
         if (pdTRUE == xSemaphoreTake(s_i2s_cb.write_semaphore, portMAX_DELAY)) {
+            if (s_i2s_cb.stopping) goto stopped;
             for (;;) {
+                if (s_i2s_cb.stopping) goto stopped;
                 item_size = 0;
                 /* receive data from ringbuffer and write it to I2S DMA transmit buffer */
                 data = (uint8_t *)xRingbufferReceiveUpTo(s_i2s_cb.ringbuf, &item_size, (TickType_t)pdMS_TO_TICKS(20), item_size_upto);
@@ -420,11 +435,16 @@ static void audio_sink_srv_i2s_task_handler(void *arg)
 
                 if (s_i2s_cb.chan_st == CHANNEL_STATUS_ENABLED) {
                     write_pcm(data, item_size);
+                } else {
+                    atomic_fetch_sub(&s_i2s_cb.pending_pcm_frames, item_size / sizeof(pcm_frame_t));
                 }
                 vRingbufferReturnItem(s_i2s_cb.ringbuf, (void *)data);
             }
         }
     }
+stopped:
+    xSemaphoreGive(s_i2s_cb.stopped);
+    vTaskSuspend(NULL);
 }
 
 /*******************************
@@ -475,6 +495,10 @@ void audio_sink_srv_open(void)
     /* initialize I2S channel */
     ESP_ERROR_CHECK(i2s_new_channel(&chan_cfg, &s_i2s_cb.tx_chan, NULL));
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(s_i2s_cb.tx_chan, &std_cfg));
+    i2s_chan_info_t info;
+    ESP_ERROR_CHECK(i2s_channel_get_info(s_i2s_cb.tx_chan, &info));
+    s_i2s_cb.dma_pcm_frames = info.total_dma_buf_size /
+                              (OUTPUT_WORDS_PER_FRAME * sizeof(uint32_t));
 #if CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO >= 0
     const gpio_config_t gain_switch_gpio = {
         .pin_bit_mask = UINT64_C(1) << CONFIG_EXAMPLE_A2DP_SINK_GAIN_SWITCH_GPIO,
@@ -490,7 +514,13 @@ void audio_sink_srv_open(void)
 
 void audio_sink_srv_close(void)
 {
+    if (s_i2s_cb.write_task_handle) {
+        s_i2s_cb.stopping = true;
+        xSemaphoreGive(s_i2s_cb.write_semaphore);
+        xSemaphoreTake(s_i2s_cb.stopped, portMAX_DELAY);
+    }
     audio_sink_srv_stop();
+    if (s_i2s_cb.stopped) vSemaphoreDelete(s_i2s_cb.stopped);
 
     if (s_i2s_cb.write_task_handle) {
         vTaskDelete(s_i2s_cb.write_task_handle);
@@ -534,6 +564,8 @@ void audio_sink_srv_start(void)
         goto err_rb;
     }
     if (s_i2s_cb.write_task_handle == NULL) {
+        s_i2s_cb.stopped = xSemaphoreCreateBinary();
+        if (!s_i2s_cb.stopped) goto err_task;
         if (xTaskCreatePinnedToCore(audio_sink_srv_i2s_task_handler, "BtI2STask", AUDIO_WRITER_STACK_BYTES, NULL,
                         configMAX_PRIORITIES - 3, &s_i2s_cb.write_task_handle, 1) != pdPASS) {
             ESP_LOGE(AUDIO_SNK_SRV_I2S_TAG, "%s, Task create failed", __func__);
@@ -545,6 +577,8 @@ void audio_sink_srv_start(void)
     return;
 
 err_task:
+    if (s_i2s_cb.stopped) vSemaphoreDelete(s_i2s_cb.stopped);
+    s_i2s_cb.stopped = NULL;
     vRingbufferDelete(s_i2s_cb.ringbuf);
     s_i2s_cb.ringbuf = NULL;
 err_rb:
@@ -563,9 +597,24 @@ void audio_sink_srv_stop(void)
     }
 }
 
-void audio_sink_srv_codec_info_update(esp_a2d_mcc_t *mcc)
+bool audio_sink_srv_running(void) { return s_i2s_cb.chan_st == CHANNEL_STATUS_ENABLED; }
+unsigned audio_sink_srv_queued_frames(void)
 {
-    (void)mcc;
+    if (!s_i2s_cb.ringbuf) return RINGBUF_PREFETCH_WATER_LEVEL / sizeof(pcm_frame_t);
+    unsigned pending = atomic_load(&s_i2s_cb.pending_pcm_frames);
+    unsigned dma = 0;
+    if (s_i2s_cb.chan_st == CHANNEL_STATUS_ENABLED) {
+        i2s_tuning_info_t info;
+        /* A NULL tuning configuration queries occupancy without changing clocks.
+         * The driver reports whole-percent fill at DMA descriptor granularity. */
+        if (i2s_channel_tune_rate(s_i2s_cb.tx_chan, NULL, &info) == ESP_OK) {
+            unsigned percent = info.water_mark > 100 ? 100 : info.water_mark;
+            dma = (s_i2s_cb.dma_pcm_frames * percent + 99) / 100;
+        } else {
+            dma = s_i2s_cb.dma_pcm_frames;
+        }
+    }
+    return pending + dma;
 }
 
 /* Sole decoder producer; all queued data consists of complete stereo frames. */
@@ -582,9 +631,12 @@ static size_t enqueue_pcm(const void *data, size_t frames)
         return 0;
     }
 
+    /* Publish the count first so core 1 can consume immediately after the send. */
+    atomic_fetch_add(&s_i2s_cb.pending_pcm_frames, frames);
     BaseType_t done = xRingbufferSend(s_i2s_cb.ringbuf, (void *)data,
                                     frames * sizeof(pcm_frame_t), (TickType_t)0);
     if (!done) {
+        atomic_fetch_sub(&s_i2s_cb.pending_pcm_frames, frames);
         atomic_fetch_add(&s_pcm_overflows, 1);
         atomic_fetch_add(&s_pcm_dropped_frames, frames);
         ESP_LOGD(AUDIO_SNK_SRV_I2S_TAG, "ringbuffer overflowed, ready to decrease data! mode changed: RINGBUFFER_MODE_DROPPING");

@@ -8,9 +8,8 @@
 #define __AUDIO_SINK_SERVICE_H__
 
 #include <stdint.h>
-#include <stdbool.h>
 #include <string.h>
-#include "esp_a2dp_api.h"
+#include <stdbool.h>
 
 #define RINGBUF_HIGHEST_WATER_LEVEL    (32 * 1024)
 #define RINGBUF_PREFETCH_WATER_LEVEL   (20 * 1024)
@@ -35,16 +34,6 @@ void audio_sink_srv_open(void);
 /* Linear gain / 65536, 0 (mute) through 65535 (near unity). */
 void audio_sink_srv_set_gain(uint16_t gain);
 
-typedef struct {
-    uint32_t avg_percent_tenths, peak_percent_tenths;
-    uint32_t pcm_frames, underflows, overflows, dropped_frames;
-    uint32_t stack_free_min;
-} audio_sink_writer_stats_t;
-
-/* Consume the latest completed five-second writer diagnostic snapshot, if any.
- * Safe from another core, including while the output service is closing. */
-bool audio_sink_srv_take_writer_stats(audio_sink_writer_stats_t *stats);
-
 /**
  * @brief  close audio sink service
  */
@@ -60,12 +49,19 @@ void audio_sink_srv_start(void);
  */
 void audio_sink_srv_stop(void);
 
-/**
- * @brief  update codec information
- *
- * @param [in] mcc  codec information
- */
-void audio_sink_srv_codec_info_update(esp_a2d_mcc_t *mcc);
+bool audio_sink_srv_running(void);
+/* Pending PCM in the ring/writer plus the driver's DMA occupancy estimate. */
+unsigned audio_sink_srv_queued_frames(void);
+
+typedef struct {
+    uint32_t avg_percent_tenths, peak_percent_tenths;
+    uint32_t pcm_frames, underflows, overflows, dropped_frames;
+    uint32_t stack_free_min;
+} audio_sink_writer_stats_t;
+
+/* Consume the latest completed five-second writer diagnostic snapshot, if any.
+ * Safe from another core, including while the output service is closing. */
+bool audio_sink_srv_take_writer_stats(audio_sink_writer_stats_t *stats);
 
 /**
  * @brief  write data to ringbuffer
