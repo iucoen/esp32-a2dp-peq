@@ -14,3 +14,10 @@ void resample_48k_reset(void);
  */
 size_t resample_48k_push(const int16_t *input, size_t frames, unsigned channels,
                         const int16_t **output);
+
+/* Borrowed planar float input, on the same native scale as S16 (32768 = full
+ * scale). Samples are copied into the stream's float staging/history before
+ * returning; input planes need not outlive this call. No input quantization.
+ * Output and consumption rules match resample_48k_push(). */
+size_t resample_48k_push_planar(const float *const planes[], size_t frames,
+                               unsigned channels, const int16_t **output);
