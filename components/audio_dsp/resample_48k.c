@@ -29,8 +29,6 @@ static union {
     float samples[2][INPUT_LENGTH];
     int16_t output[RESAMPLE_48K_OUTPUT_FRAMES * 2];
 } s_pcm;
-static float s_time[OUTPUT_LENGTH];
-static float_complex_t s_bins[INPUT_LENGTH / 2 + 1];
 static size_t s_fill;
 
 void resample_48k_reset(void)
@@ -40,6 +38,10 @@ void resample_48k_reset(void)
 
 static void resample_channel(unsigned channel)
 {
+    /* Temporary per-channel FFT storage. AAC has returned before this call,
+     * so these arrays reuse the task stack occupied by decoder scratch. */
+    float s_time[OUTPUT_LENGTH];
+    float_complex_t s_bins[INPUT_LENGTH / 2 + 1];
     fft_forward_real(&s_forward, s_pcm.samples[channel], s_bins);
 
     for (size_t i = 0; i <= OUTPUT_LENGTH / 2; ++i) {
