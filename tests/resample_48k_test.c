@@ -33,6 +33,9 @@ static size_t run(const int16_t *packed, const float *left, const float *right,
             consumed = resample_48k_push_planar(planes, count, channels, &output);
         }
         assert(consumed && consumed <= count);
+        /* The decoder may destroy the whole temporary workspace between any
+         * two pushes, including while a partial input block is retained. */
+        memset(s_workspace, 0xa5, resample_48k_workspace_size());
         offset += consumed;
         if (output) {
             assert(written + RESAMPLE_48K_OUTPUT_FRAMES <= OUTPUT_FRAMES);
@@ -48,6 +51,15 @@ static size_t run(const int16_t *packed, const float *left, const float *right,
 int main(void)
 {
     conversions();
+    const size_t bytes = resample_48k_workspace_size();
+    assert(bytes == 4920);
+    unsigned char *workspace = malloc(bytes + 16);
+    assert(workspace && (uintptr_t)workspace % resample_48k_workspace_alignment() == 0);
+    memset(workspace + bytes, 0xa5, 16);
+    assert(resample_48k_set_workspace(workspace, bytes));
+    assert(!resample_48k_set_workspace(workspace, bytes - 1));
+    assert(!resample_48k_set_workspace(workspace + 1, bytes));
+    assert(!resample_48k_set_workspace(NULL, bytes));
     int16_t *input = malloc(FRAMES * 2 * sizeof(*input));
     float *left = malloc(FRAMES * sizeof(*left)), *right = malloc(FRAMES * sizeof(*right));
     int16_t *reference = malloc(OUTPUT_FRAMES * 2 * sizeof(*reference));
@@ -91,6 +103,9 @@ int main(void)
         active += actual[2*i] != 0;
     }
     assert(active > 1000);
+    for (size_t i = 0; i < 16; i++) assert(workspace[bytes + i] == 0xa5);
+    assert(resample_48k_set_workspace(NULL, 0));
+    free(workspace);
     free(actual); free(reference); free(right); free(left); free(input);
     puts("Planar/S16 resampling, fragmentation, history, precision, clipping and channel isolation passed");
 }

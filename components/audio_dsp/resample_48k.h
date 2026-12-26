@@ -1,9 +1,19 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #define RESAMPLE_48K_OUTPUT_FRAMES 441
+
+/* Temporary FFT storage. Bind malloc-aligned caller-owned memory before push.
+ * Its contents may be destroyed between pushes: staging/history is separate.
+ * Finish each push before reusing the workspace (e.g. for AAC decoding).
+ * Binding resets history; (NULL, 0) unbinds. Invalid bindings leave it intact.
+ * Keep the allocation alive until unbound. No allocation is made internally. */
+size_t resample_48k_workspace_size(void);
+size_t resample_48k_workspace_alignment(void);
+bool resample_48k_set_workspace(void *workspace, size_t bytes);
 
 /* One stream, owned by the decoder. Channels must be 1 or 2. */
 void resample_48k_reset(void);

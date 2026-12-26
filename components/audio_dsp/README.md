@@ -11,7 +11,17 @@ The forward FFT reads each staged channel directly. Output is quantized once,
 after the inverse FFT, with saturation and nearest rounding (ties to even).
 S16 output is interleaved in the staging buffer's prefix and must be consumed
 before the next push. The input-history tails are preserved during packing.
-The staging and FFT work arrays total 10040 bytes and never allocate per block.
+Input/history staging occupies 5120 static bytes. The FFT work buffers require
+4920 bytes of caller-owned storage; allocate at least
+`resample_48k_workspace_size()` bytes with the alignment returned by
+`resample_48k_workspace_alignment()` (`malloc` suffices), then bind it with
+`resample_48k_set_workspace()`. Binding resets the stream. Unbind with
+`resample_48k_set_workspace(NULL, 0)` before freeing the allocation.
+
+Only staging/history persists between pushes. Every workspace byte may be
+overwritten between pushes, including when a partially filled input block is
+pending. This lets AAC decoding and resampling share an arena when they run
+sequentially. Neither push allocates, and the FFTs remain out of place.
 
 The standalone regression test includes both implementation files, like the
 other DSP tests:

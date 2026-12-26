@@ -1,5 +1,6 @@
 #include "resample_48k.h"
 
+#include <assert.h>
 #include <string.h>
 
 #include "fft.h"
@@ -29,9 +30,25 @@ static union {
     float samples[2][INPUT_LENGTH];
     int16_t output[RESAMPLE_48K_OUTPUT_FRAMES * 2];
 } s_pcm;
-static float s_time[OUTPUT_LENGTH];
-static float_complex_t s_bins[INPUT_LENGTH / 2 + 1];
+struct resample_workspace {
+    float time[OUTPUT_LENGTH];
+    float_complex_t bins[INPUT_LENGTH / 2 + 1];
+};
+static struct resample_workspace *s_workspace;
 static size_t s_fill;
+
+size_t resample_48k_workspace_size(void) { return sizeof(struct resample_workspace); }
+size_t resample_48k_workspace_alignment(void) { return _Alignof(struct resample_workspace); }
+
+bool resample_48k_set_workspace(void *workspace, size_t bytes)
+{
+    if (workspace ? ((uintptr_t)workspace % _Alignof(struct resample_workspace) ||
+                     bytes < sizeof(struct resample_workspace)) : bytes != 0)
+        return false;
+    s_workspace = workspace;
+    resample_48k_reset();
+    return true;
+}
 
 void resample_48k_reset(void)
 {
@@ -40,6 +57,9 @@ void resample_48k_reset(void)
 
 static void resample_channel(unsigned channel)
 {
+    assert(s_workspace);
+    float *s_time = s_workspace->time;
+    float_complex_t *s_bins = s_workspace->bins;
     fft_forward_real(&s_forward, s_pcm.samples[channel], s_bins);
 
     for (size_t i = 0; i <= OUTPUT_LENGTH / 2; ++i) {
